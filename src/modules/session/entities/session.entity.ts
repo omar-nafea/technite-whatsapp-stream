@@ -1,5 +1,6 @@
 import { Entity, Column, PrimaryGeneratedColumn, CreateDateColumn, UpdateDateColumn } from 'typeorm';
 import { DateTransformer } from '../../../common/transformers/date.transformer';
+import { NulFreeTransformer } from '../../../common/transformers/nul-free.transformer';
 import { jsonColumnType, dateColumnType } from '../../../common/utils/column-types';
 import type { AccountRestriction } from '../../../engine/interfaces/whatsapp-engine.interface';
 
@@ -13,6 +14,20 @@ export enum SessionStatus {
   ACTION_REQUIRED = 'action_required',
   FAILED = 'failed',
 }
+
+/**
+ * Statuses that assert an engine is running somewhere. The boot reset clears them for every row this
+ * node may claim; markLapsedDisconnected clears them for a row whose holder never came back, a
+ * QR_READY row only while it has no phone. FAILED and CREATED stay out of both: an operator has to
+ * see them.
+ */
+export const ACTIVE_STATUSES = [
+  SessionStatus.READY,
+  SessionStatus.INITIALIZING,
+  SessionStatus.QR_READY,
+  SessionStatus.AUTHENTICATING,
+  SessionStatus.ACTION_REQUIRED,
+];
 
 @Entity('sessions')
 export class Session {
@@ -32,7 +47,7 @@ export class Session {
   @Column({ type: 'varchar', length: 20, nullable: true })
   phone!: string | null;
 
-  @Column({ type: 'varchar', length: 100, nullable: true })
+  @Column({ type: 'varchar', length: 100, nullable: true, transformer: NulFreeTransformer })
   pushName!: string | null;
 
   @Column({ type: jsonColumnType(), default: '{}' })
@@ -79,6 +94,17 @@ export class Session {
    */
   @Column({ type: dateColumnType(), nullable: true, transformer: DateTransformer })
   leaseExpiresAt!: Date | null;
+
+  /**
+   * Operator intent, server-owned and not part of any session response (only the export-data
+   * backup carries it): 'stopped' once POST /stop or POST /force-kill took the session down, and
+   * 'deleting' while a DELETE runs (kept if it fails part-way), or 'deleting-stopped' when an
+   * independent stop also stands during that delete. All are cleared by an explicit
+   * POST /start. Boot auto-start and takeover skip a row holding any of them, so a deliberate stop
+   * survives a restart. NULL (every row that predates the column) means eligible, as before.
+   */
+  @Column({ type: 'varchar', length: 20, nullable: true })
+  desiredState!: 'stopped' | 'deleting' | 'deleting-stopped' | null;
 
   @CreateDateColumn()
   createdAt!: Date;

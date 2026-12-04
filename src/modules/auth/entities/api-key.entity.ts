@@ -1,4 +1,5 @@
 import { Entity, Column, PrimaryGeneratedColumn, CreateDateColumn, UpdateDateColumn, Index } from 'typeorm';
+import type { ApiKeyCapability } from '../api-key-permissions';
 
 export enum ApiKeyRole {
   ADMIN = 'admin',
@@ -14,7 +15,7 @@ export class ApiKey {
   @Column({ type: 'varchar', length: 100 })
   name!: string;
 
-  @Index({ unique: true })
+  @Index('IDX_api_keys_keyHash', { unique: true })
   @Column({ type: 'varchar', length: 64 })
   keyHash!: string;
 
@@ -35,6 +36,19 @@ export class ApiKey {
 
   @Column({ type: 'simple-array', nullable: true })
   allowedSessions!: string[] | null;
+
+  // Chat-level allowlist, independent of allowedSessions and the same fail-open semantic: NULL or
+  // empty means "every chat". Entries are WhatsApp chat ids (a group `<id>@g.us`, a contact
+  // `<phone>@c.us` / `<lid>@lid`, or a bare phone number). Enforced on the read surface and on
+  // sends; see src/common/security/chat-scope.ts.
+  @Column({ type: 'simple-array', nullable: true })
+  allowedChats!: string[] | null;
+
+  // Blocked-capability list, independent of role and of both id scopes: NULL or empty means
+  // "nothing blocked". Each entry turns off the routes tagged with that capability; see
+  // src/modules/auth/api-key-permissions.ts.
+  @Column({ type: 'simple-array', nullable: true })
+  deniedPermissions!: ApiKeyCapability[] | null;
 
   @Column({ type: 'boolean', default: true })
   isActive!: boolean;

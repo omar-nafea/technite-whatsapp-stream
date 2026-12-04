@@ -78,6 +78,9 @@ export function parseWaId(jid: string): ParsedWaId {
   }
   const domain = lower.slice(at + 1);
   const [local, device] = lower.slice(0, at).split(':');
+  if (lower.indexOf('@') !== at || !local) {
+    return { kind: 'unknown', userPart: '', raw };
+  }
   const kind: WaIdKind = DOMAIN_KINDS.get(domain) ?? 'unknown';
   return { kind, userPart: local, device, raw };
 }
@@ -87,6 +90,45 @@ export function parseWaId(jid: string): ParsedWaId {
  * floor rules out `0`, `-1` and the empty string, none of which is a WhatsApp id.
  */
 const NUMERIC_ID = /^\d{5,}$/;
+
+/**
+ * Whether `digits` can be a phone number written with its country code. No country code starts with 0, so digits
+ * that do are a number written in national form, and WhatsApp Web builds an account id from 5 to 20 digits only,
+ * none starting with 10: country code 1 has no area code starting with 0.
+ * The whatsapp-web.js lookups and the LID lookup of either engine do not ask about digits outside that: WhatsApp Web
+ * throws on them before it asks anything, and WhatsApp left a LID query for a number with a leading 0 unanswered. A
+ * Baileys number check or send still asks, as WhatsApp can answer a number in national form under the linked
+ * account's country code.
+ */
+export function canBePhoneNumber(digits: string): boolean {
+  return /^(?!10)[1-9]\d{4,19}$/.test(digits);
+}
+
+/**
+ * The pattern WhatsApp Web's wid validator holds the part of an id before its last `@` to, by host, as its build
+ * 2.3000.1057109637 ships them. It knows no other host, takes no host in upper case and no surrounding space, and
+ * refuses an id by throwing inside the page.
+ */
+const WHATSAPP_WEB_WID_USERS = new Map<string, RegExp>([
+  ['c.us', /^(?:0|(?!10)[1-9]\d{4,19}(?:\.0)?(?::\d{1,2})?)$/],
+  ['s.whatsapp.net', /^(?:0|(?!10)[1-9]\d{4,19}(?:\.0)?(?::\d{1,2})?)$/],
+  ['lid', /^[1-9]\d{0,14}(?:\.0)?(?::\d{1,2})?$/],
+  ['g.us', /^(?:(?!10)[1-9]\d{4,19}-[1-9]\d{9}|[1-9]\d{0,19})$/],
+  ['newsletter', /^[1-9]\d{0,19}$/],
+  ['broadcast', /^(?:[1-9]\d{0,19}|status|location|chat)$/i],
+  ['hosted', /^(?!10)[1-9]\d{4,19}:99$/],
+  ['hosted.lid', /^[1-9]\d{0,14}:99$/],
+  ['bot', /^[1-9]\d{0,19}(?::0)?$/],
+  ['call', /^[0-9a-f]{18,32}$/i],
+  ['msgr', /^[1-9]\d{0,19}(?::[1-9]\d{0,2})?$/],
+]);
+
+/** Whether WhatsApp Web builds a wid from `id` exactly as written, rather than throwing on it. */
+export function whatsappWebBuildsWid(id: string): boolean {
+  const at = id.lastIndexOf('@');
+  const user = WHATSAPP_WEB_WID_USERS.get(id.slice(at + 1));
+  return at > 0 && user !== undefined && user.test(id.slice(0, at));
+}
 
 /**
  * Whether a string names an individual in a qualified dialect: `<phone>@c.us` (and its raw-protocol
@@ -100,7 +142,9 @@ const NUMERIC_ID = /^\d{5,}$/;
  */
 export function isIndividualWid(value: string): boolean {
   const { kind, userPart } = parseWaId(value.trim());
-  return (kind === 'user' || kind === 'lid') && NUMERIC_ID.test(userPart);
+  // A phone id also has to be a number WhatsApp Web builds an id from; a privacy id is no phone number.
+  if (kind === 'user') return canBePhoneNumber(userPart);
+  return kind === 'lid' && NUMERIC_ID.test(userPart);
 }
 
 /**
@@ -110,11 +154,15 @@ export function isIndividualWid(value: string): boolean {
  */
 export function isAddressableParticipant(value: string): boolean {
   const trimmed = value.trim();
-  return isIndividualWid(trimmed) || NUMERIC_ID.test(trimmed);
+  return isIndividualWid(trimmed) || canBePhoneNumber(trimmed);
 }
 
 /**
- * Qualify a bare number to the neutral `@c.us` dialect. Anything else passes through verbatim.
+ * Qualify a bare number to the neutral `@c.us` dialect, and reduce an individual id to its neutral
+ * form (`<phone>@c.us` or `<lid>@lid`: lowercased, `:device` suffix dropped, the `s.whatsapp.net`
+ * and hosted dialects folded). {@link isIndividualWid} accepts every one of those variants, so the id
+ * handed to the engine has to be the one a group's participant list is keyed by, or a real member is
+ * reported as not a member. A lid is not resolved: it stays a lid. Anything else passes through verbatim.
  *
  * Deliberately keyed on the bare-number shape rather than on the absence of `@`: the old rule
  * (`p.includes('@') ? p : p + '@c.us'`) minted an id out of ANY un-domained string, so `abc` became
@@ -122,7 +170,8 @@ export function isAddressableParticipant(value: string): boolean {
  */
 export function toParticipantWid(value: string): string {
   const trimmed = value.trim();
-  return NUMERIC_ID.test(trimmed) ? `${trimmed}@c.us` : trimmed;
+  if (NUMERIC_ID.test(trimmed)) return `${trimmed}@c.us`;
+  return isIndividualWid(trimmed) ? toNeutralJid(trimmed) : trimmed;
 }
 
 /**
@@ -189,4 +238,67 @@ export function chatKind(jid: string): ChatKind {
     default:
       return 'unknown';
   }
+}
+
+/**
+ * A full whatsapp-web.js message id: `<fromMe>_<chat>_<id>`, plus one more segment on some messages (the sender
+ * of a group message, or `out` on an own 1:1 message). Captures the direction, the chat and what follows it.
+ */
+export const SERIALIZED_MESSAGE_ID = /^(true|false)_([^_@]+@[^_@]+)_([^_]+(?:_[^_]+)?)$/;
+
+/**
+ * A whatsapp-web.js message id with its chat written as `chat`, for the one case where the same message goes
+ * by two ids: a person's chat named by phone number in one and by lid in the other. Anything else comes back
+ * unchanged: an id that is not a full serialized one, an id that names a group, a channel or a broadcast, and
+ * any id when `chat` does not name a person or would not leave a serialized id behind.
+ */
+export function messageIdInChat(messageId: string, chat: string): string {
+  const parts = SERIALIZED_MESSAGE_ID.exec(messageId);
+  const person = chat.trim();
+  if (!parts || !isIndividualWid(parts[2]) || !isIndividualWid(person)) {
+    return messageId;
+  }
+  const renamed = `${parts[1]}_${person}_${parts[3]}`;
+  return SERIALIZED_MESSAGE_ID.test(renamed) ? renamed : messageId;
+}
+
+/** An id that names a person exactly as an engine writes it: digits, an optional device, a person's domain. */
+const PERSON_WID = /^\d{5,}(?::\d+)?@(?:c\.us|s\.whatsapp\.net|lid|hosted|hosted\.lid)$/;
+
+/** The author a group's whatsapp-web.js message id names in its fourth part, when that part names a person. */
+export function authorOfMessageId(messageId: string): string | undefined {
+  const parts = SERIALIZED_MESSAGE_ID.exec(messageId);
+  const fourth = parts?.[3].split('_')[1];
+  return parts && fourth && chatKind(parts[2]) === 'group' && PERSON_WID.test(fourth) ? fourth : undefined;
+}
+
+/**
+ * A group's whatsapp-web.js message id with its author written as `author`: the same message goes by two ids
+ * when one names its author by phone number and the other by lid. Anything else comes back unchanged: an id
+ * of a chat that is not a group, an id with no author part, an id that is not a full serialized one, and any
+ * id when `author` is not a person's id as an engine writes it.
+ */
+export function messageIdByAuthor(messageId: string, author: string): string {
+  const parts = SERIALIZED_MESSAGE_ID.exec(messageId);
+  if (!parts || !authorOfMessageId(messageId) || !PERSON_WID.test(author)) {
+    return messageId;
+  }
+  return `${parts[1]}_${parts[2]}_${parts[3].split('_')[0]}_${author}`;
+}
+
+const chatsOfPages = new WeakMap<object, string>();
+
+/**
+ * Keep the id the engine itself knows a chat by, for the history page read from it. A caller can ask for a
+ * person's chat by phone number while the engine holds it under the lid, and the entries of the page do not
+ * always say so: a page of deleted messages names the chat as each delete notice did. Held weakly, so it goes
+ * with the page.
+ */
+export function rememberChatOfPage(page: object, chat: string): void {
+  chatsOfPages.set(page, chat);
+}
+
+/** The id kept by {@link rememberChatOfPage} for a history page, if the engine gave one. */
+export function chatOfPage(page: object): string | undefined {
+  return chatsOfPages.get(page);
 }

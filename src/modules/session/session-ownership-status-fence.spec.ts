@@ -27,6 +27,8 @@ describe('engine status writes are fenced by ownership', () => {
       handleEngineReady: jest.fn(),
       handleEngineDisconnected: jest.fn().mockResolvedValue(undefined),
       cancelReconnect: jest.fn(),
+      endReadyStretch: jest.fn(),
+      parkReconnectInitFailure: () => false,
       evictAndForceDestroy: jest.fn(),
       trackPendingCredentialTeardown: jest.fn(),
       reportRestrictionLifted: jest.fn(),
@@ -72,6 +74,68 @@ describe('engine status writes are fenced by ownership', () => {
     cb.onError?.('engine blew up');
 
     expect(updateStatus).not.toHaveBeenCalled();
+  });
+});
+
+describe('onReady account-binding guard (rejects a different number rescanning a bound session)', () => {
+  const ENGINE = { logout: jest.fn() } as unknown as IWhatsAppEngine;
+
+  const build = (previousPhone: string | null) => {
+    const handleEngineReady = jest.fn();
+    const rejectRebind = jest.fn().mockResolvedValue(undefined);
+    const host = {
+      isLiveEngine: () => true,
+      ownsSession: () => true,
+      handleEngineReady,
+      rejectRebind,
+      updateStatus: jest.fn().mockResolvedValue(undefined),
+      cancelReconnect: jest.fn(),
+      sessionErrors: { set: jest.fn(), clear: jest.fn(), get: jest.fn() },
+      sessionRestrictions: { set: jest.fn(), clear: jest.fn(), get: jest.fn() },
+      presence: { set: jest.fn(), clear: jest.fn() },
+      messages: { handleInboundMessage: jest.fn(), handleHistoryMessages: jest.fn() },
+      webhookService: { dispatch: jest.fn() },
+      eventsGateway: { emitQRCode: jest.fn(), emitSessionStatus: jest.fn() },
+      hookManager: { execute: jest.fn().mockResolvedValue(undefined) },
+    } as unknown as SessionEngineWiringHost;
+    const wiring = new SessionEngineEventWiring({ logger: createLogger('test') });
+    const cb = wiring.buildCallbacks('sess-1', ENGINE, 'sess-1-name', host, previousPhone);
+    return { cb, handleEngineReady, rejectRebind };
+  };
+
+  it('rejects a ready link whose number differs from the stored binding', () => {
+    const { cb, handleEngineReady, rejectRebind } = build('628111');
+    cb.onReady?.('628999', 'Stranger');
+    expect(rejectRebind).toHaveBeenCalledWith('sess-1', ENGINE, 'sess-1-name', '628111', '628999');
+    expect(handleEngineReady).not.toHaveBeenCalled();
+  });
+
+  it('accepts a re-link from the SAME number (no reject)', () => {
+    const { cb, handleEngineReady, rejectRebind } = build('628111');
+    cb.onReady?.('628111', 'Owner');
+    expect(handleEngineReady).toHaveBeenCalledWith('sess-1', ENGINE, '628111', 'Owner');
+    expect(rejectRebind).not.toHaveBeenCalled();
+  });
+
+  it('accepts the first link on a fresh session (no stored phone)', () => {
+    const { cb, handleEngineReady, rejectRebind } = build(null);
+    cb.onReady?.('628111', 'Owner');
+    expect(handleEngineReady).toHaveBeenCalledWith('sess-1', ENGINE, '628111', 'Owner');
+    expect(rejectRebind).not.toHaveBeenCalled();
+  });
+
+  it('treats a device-suffixed id as the same number (userPart compare, not raw)', () => {
+    const { cb, handleEngineReady, rejectRebind } = build('628111');
+    cb.onReady?.('628111:3', 'Owner');
+    expect(handleEngineReady).toHaveBeenCalled();
+    expect(rejectRebind).not.toHaveBeenCalled();
+  });
+
+  it('never rejects on an empty incoming phone (an account it could not identify)', () => {
+    const { cb, handleEngineReady, rejectRebind } = build('628111');
+    cb.onReady?.('', '');
+    expect(handleEngineReady).toHaveBeenCalledWith('sess-1', ENGINE, '', '');
+    expect(rejectRebind).not.toHaveBeenCalled();
   });
 });
 
@@ -145,5 +209,78 @@ describe('nodeOwnsSession default', () => {
     expect(owns).toHaveBeenCalledWith('sess-1');
 
     expect(nodeOwnsSession({ owns: jest.fn().mockReturnValue(true) }, 'sess-1')).toBe(true);
+  });
+});
+
+describe('engine data-path callbacks are fenced by ownership', () => {
+  it('suppresses inbound messages, acks, receipts, revokes, reactions, edits, and call auto-reject when ownership is lost', () => {
+    const engine = { destroy: jest.fn(), rejectCall: jest.fn() } as unknown as IWhatsAppEngine;
+    const messages = {
+      handleInboundMessage: jest.fn(),
+      handleOwnSendEcho: jest.fn(),
+      handleMessageAck: jest.fn(),
+      handleMessageReceipt: jest.fn(),
+      handleMessageRevoked: jest.fn(),
+      applyReactionQueued: jest.fn(),
+      applyMessageEditQueued: jest.fn(),
+    };
+    const maybeAutoRejectCall = jest.fn();
+    const emitCallReceived = jest.fn();
+    const dispatch = jest.fn();
+    const host = {
+      isLiveEngine: () => true,
+      ownsSession: () => false,
+      messages,
+      leafEvents: {
+        dispatchGroupEvent: jest.fn(),
+        maybeAutoRejectCall,
+      },
+      eventsGateway: {
+        emitCallReceived,
+        emitEventResponse: jest.fn(),
+        emitPollVote: jest.fn(),
+        emitPresenceUpdate: jest.fn(),
+      },
+      webhookService: { dispatch },
+      presence: { record: jest.fn().mockReturnValue(true) },
+    } as unknown as SessionEngineWiringHost;
+
+    const cb = new SessionEngineEventWiring({ logger: createLogger('test') }).buildCallbacks(
+      'sess-1',
+      engine,
+      'sess-1-name',
+      host,
+    );
+
+    cb.onMessage?.({ id: 'm1' } as never);
+    cb.onMessageCreate?.({ id: 'm2' } as never);
+    cb.onMessageAck?.('m1', 'read', '6281@c.us');
+    cb.onMessageReceipt?.({
+      chatId: '6281@c.us',
+      messageIds: ['m1'],
+      status: 'read',
+      participant: '6281@c.us',
+    } as never);
+    cb.onMessageRevoked?.({ id: 'm1', chatId: '6281@c.us' } as never);
+    cb.onMessageReaction?.({
+      messageId: 'm1',
+      chatId: '6281@c.us',
+      reaction: '👍',
+      senderId: '6281@c.us',
+      timestamp: 1,
+    } as never);
+    cb.onMessageEdited?.({ messageId: 'm1', chatId: '6281@c.us', body: 'edited', timestamp: 1 } as never);
+    cb.onCall?.({ callId: 'c1', from: '6281@c.us', isVideo: false, isGroup: false, timestamp: 1 });
+
+    expect(messages.handleInboundMessage).not.toHaveBeenCalled();
+    expect(messages.handleOwnSendEcho).not.toHaveBeenCalled();
+    expect(messages.handleMessageAck).not.toHaveBeenCalled();
+    expect(messages.handleMessageReceipt).not.toHaveBeenCalled();
+    expect(messages.handleMessageRevoked).not.toHaveBeenCalled();
+    expect(messages.applyReactionQueued).not.toHaveBeenCalled();
+    expect(messages.applyMessageEditQueued).not.toHaveBeenCalled();
+    expect(emitCallReceived).not.toHaveBeenCalled();
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(maybeAutoRejectCall).not.toHaveBeenCalled();
   });
 });

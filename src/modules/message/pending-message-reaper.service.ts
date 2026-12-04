@@ -1,15 +1,22 @@
-import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Injectable, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { LessThan, QueryDeepPartialEntity, Repository } from 'typeorm';
 import { Message, MessageDirection, MessageStatus } from './entities/message.entity';
 import { HookManager } from '../../core/hooks';
 import { createLogger } from '../../common/services/logger.service';
 import { resolveNonNegativeIntEnv } from '../../config/configuration';
+import { MessageSendService } from './message-send.service';
+
+/**
+ * How old the row of an API send kept beside the echo row that took its id must be before a sweep finishes its merge:
+ * the send merges it itself, and is given that long.
+ */
+export const ECHO_TWIN_GRACE_MS = 60_000;
 
 export interface PendingMessageReaperOptions {
-  // Sweep cadence. 0 disables the reaper (mirrors INGRESS_RECONCILE_INTERVAL_MS). A blank or
-  // otherwise unparseable value falls back to the default rather than disabling the sweep, so a
-  // mis-set variable can never silently turn the reaper off.
+  // Sweep cadence. 0 disables the reaper (mirrors INGRESS_RECONCILE_INTERVAL_MS). A blank value
+  // falls back to the default; boot validation refuses a negative or unparseable one, so a mis-set
+  // variable can never silently turn the reaper off.
   intervalMs: number;
   // An outgoing PENDING row only becomes reap-eligible once it is older than this — the live send
   // path gets the whole window to persist its own SENT/FAILED outcome first.
@@ -45,25 +52,29 @@ export interface PendingMessageReaperStats {
  * performs for every persisted outbound state — so a provider's copy reconciles to the terminal
  * state instead of staying stuck at the initial PENDING write.
  *
- * Mirrors IngressReconcilerService's lifecycle: a raw unref'd setInterval started on module init
- * (first sweep after one interval), cleared on destroy. Young PENDING rows (a send still in flight)
- * and non-outgoing rows are never touched.
+ * Same timer lifecycle as IngressReconcilerService: a raw unref'd setInterval started on module init
+ * (first sweep after one interval) and cleared on destroy. Destroy also stops a pass in flight and
+ * waits for it. Young PENDING rows (a send still in flight) and non-outgoing rows are never touched.
  */
 @Injectable()
 export class PendingMessageReaperService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = createLogger('PendingMessageReaperService');
   private timer?: ReturnType<typeof setInterval>;
-  private sweeping = false;
+  // The pass in flight, settled when it ends; doubles as the overlap guard.
+  private inFlight?: Promise<void>;
+  private stopping = false;
 
   constructor(
     @InjectRepository(Message, 'data') private readonly messages: Repository<Message>,
     private readonly hookManager: HookManager,
+    // Optional so standalone constructions keep working; absent, a sent row kept beside its echo row stays as it is.
+    @Optional() private readonly sender?: MessageSendService,
   ) {}
 
   onModuleInit(): void {
     const opts = resolvePendingMessageReaperOptions();
     if (opts.intervalMs <= 0) {
-      this.logger.log('Pending message reaper disabled (MESSAGE_REAPER_INTERVAL_MS <= 0)');
+      this.logger.log('Pending message reaper disabled (MESSAGE_REAPER_INTERVAL_MS=0)');
       return;
     }
     this.timer = setInterval(() => {
@@ -74,8 +85,16 @@ export class PendingMessageReaperService implements OnModuleInit, OnModuleDestro
     this.timer.unref?.();
   }
 
-  onModuleDestroy(): void {
+  /**
+   * Clearing the interval only stops the NEXT pass. A pass already running would go on writing
+   * FAILED rows while plugins unregister their hooks and the DataSource closes, so its re-emitted
+   * `message:persisted` reaches no handler and the provider's copy stays PENDING for good (the
+   * reaper never revisits a FAILED row). Stop it at the next row and wait for the row in hand.
+   */
+  async onModuleDestroy(): Promise<void> {
+    this.stopping = true;
     if (this.timer) clearInterval(this.timer);
+    await this.inFlight;
   }
 
   /**
@@ -85,8 +104,9 @@ export class PendingMessageReaperService implements OnModuleInit, OnModuleDestro
    */
   async sweep(opts: PendingMessageReaperOptions, now: Date = new Date()): Promise<PendingMessageReaperStats> {
     const stats: PendingMessageReaperStats = { scanned: 0, reaped: 0, failed: 0 };
-    if (this.sweeping) return stats;
-    this.sweeping = true;
+    if (this.inFlight || this.stopping) return stats;
+    let settle!: () => void;
+    this.inFlight = new Promise(resolve => (settle = resolve));
     try {
       const cutoff = new Date(now.getTime() - opts.graceMs);
       const rows = await this.messages.find({
@@ -99,6 +119,9 @@ export class PendingMessageReaperService implements OnModuleInit, OnModuleDestro
         take: opts.batchSize,
       });
       for (const row of rows) {
+        if (this.stopping) break;
+        // Its SENT write is kept to run once the database answers: the send went out, and the row holds its media.
+        if (this.sender?.hasPendingSentWrite(row.id)) continue;
         stats.scanned++;
         try {
           if (await this.reapRow(row, now)) {
@@ -120,9 +143,40 @@ export class PendingMessageReaperService implements OnModuleInit, OnModuleDestro
           action: 'pending_messages_reaped',
         });
       }
+      await this.reconcileEchoTwins(now, opts.batchSize);
       return stats;
     } finally {
-      this.sweeping = false;
+      this.inFlight = undefined;
+      settle();
+    }
+  }
+
+  /**
+   * Finish the API sends whose row the own-send echo's row took the message id from and whose merge onto it was left
+   * (see Message.echoOf), so the message is in its thread once, with its media. A failure is logged; the next sweep
+   * tries again.
+   */
+  private async reconcileEchoTwins(now: Date, batchSize: number): Promise<void> {
+    if (!this.sender || this.stopping) return;
+    try {
+      const settled = await this.sender.reconcileEchoTwins(
+        new Date(now.getTime() - ECHO_TWIN_GRACE_MS),
+        batchSize,
+        () => this.stopping,
+      );
+      if (settled > 0) {
+        this.logger.log(`Merged ${settled} sent message row(s) onto the row their own-send echo stored`, {
+          action: 'echo_twins_reconciled',
+        });
+      }
+    } catch (err) {
+      this.logger.error(
+        'Merging sent message rows onto their echo rows failed',
+        err instanceof Error ? err.message : String(err),
+        {
+          action: 'echo_twins_reconcile_failed',
+        },
+      );
     }
   }
 
