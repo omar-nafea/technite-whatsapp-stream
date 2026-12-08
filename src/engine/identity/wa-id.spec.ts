@@ -9,7 +9,9 @@ import {
   messageIdByAuthor,
   messageIdInChat,
   parseWaId,
+  phoneDigits,
   rememberChatOfPage,
+  sendChatId,
   toNeutralJid,
   toParticipantWid,
   userPart,
@@ -22,6 +24,16 @@ describe('wa-id', () => {
       expect(userPart('628111@c.us')).toBe('628111');
       expect(userPart('628111:12@s.whatsapp.net')).toBe('628111');
       expect(userPart('120363-456@g.us')).toBe('120363-456');
+    });
+
+    // As parseWaId reads it: a lookup keyed by `<n>.0` found no row of the account `<n>`, and wrote one for no account.
+    it('reads the `.0` agent suffix of a phone or privacy id as the account itself', () => {
+      expect(userPart('628111.0@c.us')).toBe('628111');
+      expect(userPart('628111.0:3@S.WHATSAPP.NET')).toBe('628111');
+      expect(userPart('484848.0@lid')).toBe('484848');
+      expect(userPart('120363.0@g.us')).toBe('120363.0');
+      expect(userPart('.0@c.us')).toBe('.0');
+      expect(userPart('628111.0')).toBe('628111.0');
     });
   });
 
@@ -41,6 +53,54 @@ describe('wa-id', () => {
       expect(parseWaId('123@broadcast')).toMatchObject({ kind: 'broadcast', userPart: '123' });
       expect(parseWaId('ABC@NEWSLETTER')).toMatchObject({ kind: 'newsletter', userPart: 'abc' });
       expect(parseWaId('AbCd@LID')).toMatchObject({ kind: 'lid', userPart: 'abcd' });
+    });
+
+    // WhatsApp Web reads `<n>.0@c.us` as the account `<n>`: the `.0` names its agent, as `:5` names a device.
+    it('reads the .0 agent suffix of a phone or privacy id as the account it names', () => {
+      expect(parseWaId('6281234567890.0@c.us')).toMatchObject({ kind: 'user', userPart: '6281234567890' });
+      expect(parseWaId('6281234567890.0:5@S.WHATSAPP.NET')).toMatchObject({ userPart: '6281234567890', device: '5' });
+      expect(parseWaId('484848484848.0@lid')).toMatchObject({ kind: 'lid', userPart: '484848484848' });
+      // Nothing is left to name an account, and a group id has no agent.
+      expect(parseWaId('.0@c.us')).toMatchObject({ kind: 'user', userPart: '.0' });
+      expect(parseWaId('120363401234567890.0@g.us')).toMatchObject({ userPart: '120363401234567890.0' });
+    });
+  });
+
+  // The suffix written again still names the one account: a path that read one `.0` less named another number, or
+  // filed a send under an id the engines never delivered to.
+  describe('a repeated .0 agent suffix', () => {
+    it.each([
+      ['6281234567890.0@c.us', '6281234567890', '6281234567890@c.us'],
+      ['6281234567890.0.0@c.us', '6281234567890', '6281234567890@c.us'],
+      ['6281234567890.0.0.0:5@C.US', '6281234567890', '6281234567890@c.us'],
+      ['484848484848.0.0@lid', '484848484848', '484848484848@lid'],
+      ['484848484848.0.0.0@LID', '484848484848', '484848484848@lid'],
+    ])('%s names the account %s on every path', (id, account, neutral) => {
+      expect({
+        userPart: userPart(id),
+        parsed: parseWaId(id).userPart,
+        digits: phoneDigits(id),
+        individual: isIndividualWid(id),
+        participant: toParticipantWid(id),
+        neutral: toNeutralJid(id),
+        filed: sendChatId(id),
+        filedAgain: sendChatId(sendChatId(id)),
+      }).toEqual({
+        userPart: account,
+        parsed: account,
+        digits: account,
+        individual: true,
+        participant: neutral,
+        neutral,
+        filed: neutral,
+        filedAgain: neutral,
+      });
+    });
+
+    it('keeps a character in front of the suffix, and leaves a group id as it is', () => {
+      expect(userPart('.0.0@c.us')).toBe('.0');
+      expect(parseWaId('.0.0@lid').userPart).toBe('.0');
+      expect(userPart('120363.0.0@g.us')).toBe('120363.0.0');
     });
   });
 
@@ -66,6 +126,12 @@ describe('wa-id', () => {
       expect(toNeutralJid('628111@s.whatsapp.net')).toBe('628111@c.us');
       expect(toNeutralJid('628111:12@s.whatsapp.net')).toBe('628111@c.us');
       expect(toNeutralJid('628111@c.us')).toBe('628111@c.us');
+    });
+
+    // WhatsApp Web reads `<n>.0@c.us` as the account `<n>`: the `.0` names its agent, as `:12` names a device.
+    it('drops the .0 agent suffix of a phone id', () => {
+      expect(toNeutralJid('6281234567890.0@c.us')).toBe('6281234567890@c.us');
+      expect(toNeutralJid('6281234567890.0:5@S.WHATSAPP.NET')).toBe('6281234567890@c.us');
     });
 
     it('keeps groups as @g.us and passes status / empty through', () => {
@@ -153,6 +219,8 @@ describe('wa-id', () => {
       ['628123456789@c.us', true],
       ['628123456789:3@s.whatsapp.net', true],
       ['12345678901234567890@lid', true],
+      ['628123456789.0@c.us', true],
+      ['12345678901234567890.0@lid', true],
       ['08123456789@c.us', false],
       [`${'1'.repeat(21)}@s.whatsapp.net`, false],
       ['628123456789', false],
@@ -177,6 +245,8 @@ describe('wa-id', () => {
       ['628123456789@hosted', '628123456789@c.us'],
       ['12345678901234567890:5@LID', '12345678901234567890@lid'],
       ['12345678901234567890@hosted.lid', '12345678901234567890@lid'],
+      ['628123456789.0@c.us', '628123456789@c.us'],
+      ['12345678901234567890.0:5@LID', '12345678901234567890@lid'],
     ])('reduces the accepted variant %s to the neutral id %s, keeping a lid a lid', (value, expected) => {
       // isIndividualWid accepts every one of these, so forwarding the raw string would hand the
       // engine an id the group's participant list is not keyed by.
@@ -361,6 +431,109 @@ describe('wa-id', () => {
       `10${'1'.repeat(18)}`,
     ])('refuses %j', digits => {
       expect(canBePhoneNumber(digits)).toBe(false);
+    });
+  });
+
+  // WhatsApp Web reads `<n>.0@c.us` as the account `<n>`: the digits of the whole user part named another number.
+  describe('phoneDigits', () => {
+    it.each([
+      ['628123456789@c.us', '628123456789'],
+      ['628123456789.0@c.us', '628123456789'],
+      ['628123456789.0:12@s.whatsapp.net', '628123456789'],
+      ['628123456789:12@c.us', '628123456789'],
+      ['+62 812-3456-789@c.us', '628123456789'],
+      ['628123456789.0.0@c.us ', '628123456789'],
+      ['+62 812-3456-789', '628123456789'],
+      ['628123456789.0', '6281234567890'],
+      ['628123456789.1', '6281234567891'],
+      ['@c.us', ''],
+    ])('reads %j as %j', (value, digits) => {
+      expect(phoneDigits(value)).toBe(digits);
+    });
+
+    // An agent other than `.0`, written WhatsApp Web's way (`.1`) or Baileys' way (`_1`), is not the account, and the
+    // digits of the whole user part are another number. Digits grouped with dots cannot be told from an agent.
+    it.each([
+      '628123456789_1@c.us',
+      '628123456789_0@c.us',
+      '628123456789_1:5@s.whatsapp.net',
+      '484848484848_1@lid',
+      '62.812.3456.789@c.us',
+      '628123456789.1@c.us',
+      '628123456789.01@c.us',
+      '628123456789.10@c.us',
+      '628123456789.1:5@c.us',
+      '628123456789.1@s.whatsapp.net',
+      '628123456789.1.0@c.us',
+      '628123456789.0.1@c.us',
+      '484848484848.1@lid',
+    ])('reads no number from %j', id => {
+      expect(phoneDigits(id)).toBe('');
+    });
+  });
+
+  describe('sendChatId', () => {
+    it.each([
+      ['120363401234567890@G.US', '120363401234567890@g.us'],
+      [' 120363401234567890@g.us ', '120363401234567890@g.us'],
+      ['484848484848@LID', '484848484848@lid'],
+      ['484848484848:5@lid', '484848484848@lid'],
+      ['484848484848.0@LID', '484848484848@lid'],
+      ['6281234567890.0@c.us', '6281234567890@c.us'],
+      ['6281234567890.0@s.whatsapp.net', '6281234567890@s.whatsapp.net'],
+      ['6281234567890.0:5@S.WHATSAPP.NET', '6281234567890@s.whatsapp.net'],
+      ['6281234567890@C.US', '6281234567890@c.us'],
+      ['6281234567890:5@S.WHATSAPP.NET', '6281234567890@s.whatsapp.net'],
+      ['6281234567890:5@c.us', '6281234567890@c.us'],
+      ['6281234567890:99@HOSTED', '6281234567890@c.us'],
+      ['484848484848:99@hosted.lid', '484848484848@lid'],
+      ['6281234567890@s.whatsapp.net', '6281234567890@s.whatsapp.net'],
+      ['120363401234567890@NEWSLETTER', '120363401234567890@newsletter'],
+      ['1700000000@BROADCAST', '1700000000@broadcast'],
+      ['STATUS@BROADCAST', 'status@broadcast'],
+      ['123456789@BOT', '123456789@bot'],
+      ['6281234567890', '6281234567890'],
+    ])('files a send to %j under %j', (chatId, filed) => {
+      expect(sendChatId(chatId)).toBe(filed);
+    });
+
+    // Baileys sends each to the chat its account or group names, whatever follows the `:`, so the send is filed there.
+    // One whose account WhatsApp Web refuses keeps that account, and whatsapp-web.js refuses the send with a 400.
+    it.each([
+      ['6281234567890:abc@c.us', '6281234567890@c.us'],
+      ['6281234567890:@C.US', '6281234567890@c.us'],
+      ['6281234567890:123@c.us', '6281234567890@c.us'],
+      ['6281234567890:5:7@c.us', '6281234567890@c.us'],
+      ['6281234567890.0:abc@s.whatsapp.net', '6281234567890@s.whatsapp.net'],
+      ['120363401234567890:5@G.US', '120363401234567890@g.us'],
+      ['484848484848:abc@lid', '484848484848@lid'],
+      ['120363401234567890:abc@newsletter', '120363401234567890@newsletter'],
+      ['1700000000:5@broadcast', '1700000000@broadcast'],
+      ['6281234567890@hosted', '6281234567890@c.us'],
+      ['484848484848@HOSTED.LID', '484848484848@lid'],
+      ['0812345678:5@c.us', '0812345678@c.us'],
+    ])('files a send to %j, which WhatsApp Web refuses as written, under %j', (chatId, filed) => {
+      expect(sendChatId(chatId)).toBe(filed);
+    });
+
+    // whatsapp-web.js files the chat once more before the page gets it, so the id a send was filed under stays as it is.
+    it.each([
+      '120363401234567890:5@G.US',
+      '484848484848.0:5@LID',
+      '6281234567890.0.0@c.us',
+      '6281234567890.0:5@S.WHATSAPP.NET',
+      '6281234567890:99@HOSTED',
+      '484848484848@HOSTED.LID',
+      '6281234567890:abc@c.us',
+      '6281234567890.1@c.us',
+      '120363401234567890:abc@NEWSLETTER',
+      '1700000000:5@broadcast',
+      'STATUS@BROADCAST',
+      '123456789:5@BOT',
+      '6281234567890-1600000000@g.us',
+      '6281234567890',
+    ])('files %j where it already filed it', chatId => {
+      expect(sendChatId(sendChatId(chatId))).toBe(sendChatId(chatId));
     });
   });
 

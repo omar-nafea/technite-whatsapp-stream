@@ -52,7 +52,10 @@ const DOMAIN_KINDS = new Map<string, WaIdKind>([
 
 export interface ParsedWaId {
   kind: WaIdKind;
-  /** The local part with the device suffix and domain stripped (phone digits, lid number, or group id). */
+  /**
+   * The local part with the device suffix and domain stripped (phone digits, lid number, or group id), and of a phone
+   * or privacy id the `.0` agent suffix too: WhatsApp Web reads `<n>.0@c.us` as the account `<n>`.
+   */
   userPart: string;
   /** The multi-device suffix (`:N`), when present. */
   device?: string;
@@ -60,9 +63,26 @@ export interface ParsedWaId {
   raw: string;
 }
 
-/** The local part of a JID: domain and `:device` suffix stripped (`628:12@s.whatsapp.net` -> `628`). */
+/**
+ * The local part of a JID: domain and `:device` suffix stripped (`628:12@s.whatsapp.net` -> `628`), and of a phone or
+ * privacy id the `.0` agent suffix too, as {@link parseWaId} reads it.
+ */
 export function userPart(jid: string): string {
-  return jid.split('@')[0].split(':')[0];
+  const local = jid.split('@')[0].split(':')[0];
+  const at = jid.lastIndexOf('@');
+  const kind = at === -1 ? undefined : DOMAIN_KINDS.get(jid.slice(at + 1).toLowerCase());
+  return kind === 'user' || kind === 'lid' ? withoutAgent(local) : local;
+}
+
+/**
+ * `local` without the `.0` agent suffix, written once or more, and with a character left in front of it: WhatsApp Web
+ * reads `<n>.0` as the account `<n>`, and an id that repeats the suffix names no other. A loop, as a pattern for the
+ * repeat would backtrack over every `.0` from every position of a long id.
+ */
+function withoutAgent(local: string): string {
+  let end = local.length;
+  while (end > 2 && local.startsWith('.0', end - 2)) end -= 2;
+  return local.slice(0, end);
 }
 
 /** Classify any WhatsApp JID into its neutral kind + parts, without resolving anything. */
@@ -82,7 +102,9 @@ export function parseWaId(jid: string): ParsedWaId {
     return { kind: 'unknown', userPart: '', raw };
   }
   const kind: WaIdKind = DOMAIN_KINDS.get(domain) ?? 'unknown';
-  return { kind, userPart: local, device, raw };
+  // The `.0` names the account's agent, as `:<n>` names one of its devices; a group id has none.
+  const user = kind === 'user' || kind === 'lid' ? withoutAgent(local) : local;
+  return { kind, userPart: user, device, raw };
 }
 
 /**
@@ -102,6 +124,37 @@ const NUMERIC_ID = /^\d{5,}$/;
  */
 export function canBePhoneNumber(digits: string): boolean {
   return /^(?!10)[1-9]\d{4,19}$/.test(digits);
+}
+
+/**
+ * The digits of the number `value` names. Of an id, those of its user part without the `.0` agent suffix WhatsApp Web
+ * reads as the account itself (`<n>.0@c.us` is `<n>`, not `<n>0`), and none for an id naming another agent, written
+ * WhatsApp Web's way or Baileys', which is not the account (`<n>.1@c.us` and `<n>_1@c.us` are not `<n>1`); of a number
+ * written without a server, every digit.
+ */
+export function phoneDigits(value: string): string {
+  const id = value.trim();
+  if (!id.includes('@')) return id.replace(/\D/g, '');
+  const user = userPart(id).replace(/\.0$/, '');
+  return /[._]/.test(user) ? '' : user.replace(/\D/g, '');
+}
+
+/**
+ * The chat a send addresses, as its row and every key derived from it are filed, and as the engine is handed it: a
+ * group, a lid, a channel, a broadcast list or the status broadcast in the neutral lower case WhatsApp writes, a phone
+ * id in lower case in its own dialect, and a hosted one, with or without its `:99`, as the account it is a device of.
+ * Each loses whatever follows a `:`, as Baileys drops it when it sends, and a phone or privacy id its `.0` agent
+ * suffix, which WhatsApp Web reads as the account itself, so the row names the chat the send went to; whatsapp-web.js
+ * still refuses with a 400 a send whose account, group or channel WhatsApp Web refuses. Baileys reads a group or a
+ * channel by its exact server, so it sent one written `@G.US` as a one-to-one message. An id of no known kind is only
+ * trimmed and lower-cased, so it keeps its suffix.
+ */
+export function sendChatId(chatId: string): string {
+  const id = chatId.trim().toLowerCase();
+  const { kind, userPart: account } = parseWaId(id);
+  if (kind === 'unknown') return id;
+  if (kind !== 'user' || id.endsWith('@hosted')) return toNeutralJid(id);
+  return `${account}@${id.slice(id.lastIndexOf('@') + 1)}`;
 }
 
 /**

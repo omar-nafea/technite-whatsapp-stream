@@ -993,7 +993,9 @@ above, not as a default worth pre-emptively setting.
 
 A probe that answers alive but takes 5 s or more is logged (`action: watchdog_probe_slow`, with
 `durationMs`), one line per slow probe. The time is measured in the gateway, so a busy page and a
-busy gateway process both show in it.
+busy gateway process both show in it. A probe that fails while the gateway itself was held up for
+5 s or more in total (a long synchronous database read, a suspended host) is not counted against the
+session; it is logged as `action: watchdog_probe_inconclusive`, with `heldMs`.
 
 The probe cannot see a session that answers but receives its inbound messages late. That shows when the
 messages arrive: the first that reaches the gateway more than 60 s after it was sent is logged at once
@@ -1003,7 +1005,9 @@ two lines a minute. Messages sent before the page was last ready, the backlog of
 are not counted, nor is one that arrived unreadable and was delivered once decrypted. The lag compares
 WhatsApp's timestamp with the host clock, so a host clock more than a minute fast reports every message.
 
-WhatsApp Web's own connection state is logged on every change (`action: wa_state_changed`, with `state`).
+From the moment the session is ready, WhatsApp Web's own connection state is logged on every change
+(`action: wa_state_changed`, with `state`); the states while the page loads or waits for a QR scan or a
+pairing code are not.
 A reconnect logs `OPENING`, a brief `PAIRING`, then `CONNECTED`; `PAIRING` there is a step of the reconnect
 and does not ask for the device to be linked again. The state can change while the session status stays
 `ready`. Late messages next to such lines mean the connection dropped and came back. Late messages with no

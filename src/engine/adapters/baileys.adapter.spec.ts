@@ -1299,6 +1299,8 @@ describe('BaileysAdapter lifecycle & status', () => {
 
     await expect(adapter.requestPairingCode('628999')).resolves.toBe('ABCD-EFGH');
     expect(fakeSock.requestPairingCode).toHaveBeenCalledWith('628999');
+    // The request opens a five-minute window that only a teardown ends before it runs out.
+    await adapter.disconnect();
   });
 
   /** Initialize and fire a QR update, resolving once the lifecycle has published it (rendering is async). */
@@ -8285,6 +8287,21 @@ describe('BaileysAdapter contact + chat reads', () => {
       expect(lidStore.remember).not.toHaveBeenCalled();
     });
 
+    // Baileys is asked about the lid as it writes it, so the table is read and written under that lid too, not under
+    // the id as its caller wrote it.
+    it.each([' 111@lid', '111@LID ', '111:5@lid', '111.0@lid'])(
+      'reads and records the mapping of %j under the lid 111',
+      async id => {
+        const lidStore = makeLidStore();
+        const getPNForLID = jest.fn().mockResolvedValue('628222:0@s.whatsapp.net');
+        fakeSock.signalRepository = { lidMapping: { getLIDForPN: jest.fn(), getPNForLID } };
+        const adapter = await readyWith(lidStore);
+        expect(await adapter.resolveContactPhone(id)).toBe('628222');
+        expect(lidStore.findPhoneForLid).toHaveBeenCalledWith('111@lid');
+        expect(lidStore.rememberIfUnknown).toHaveBeenCalledWith('111', '628222', 'sess-1');
+      },
+    );
+
     it('rejects instead of answering null when nothing maps the lid, so no null is stored', async () => {
       const lidStore = makeLidStore();
       fakeSock.signalRepository = {
@@ -8301,6 +8318,22 @@ describe('BaileysAdapter contact + chat reads', () => {
       expect(await adapter.resolveContactPhone('628333@s.whatsapp.net')).toBe('628333');
       expect(await adapter.resolveContactPhone('120363@g.us')).toBeNull();
       expect(lidStore.findPhoneForLid).not.toHaveBeenCalled();
+    });
+
+    // The route promises MSISDN digits, and whatsapp-web.js answers a phone id the same way.
+    it('answers a phone id with its digits only, and null for one with none', async () => {
+      const lidStore = makeLidStore();
+      const adapter = await readyWith(lidStore);
+      expect(await adapter.resolveContactPhone('+628333@c.us')).toBe('628333');
+      expect(await adapter.resolveContactPhone('abc@c.us')).toBeNull();
+      expect(lidStore.findPhoneForLid).not.toHaveBeenCalled();
+    });
+
+    // An agent other than `.0` is not the account, and the digits of the whole user part are another number.
+    it('answers null for a phone id naming an agent other than .0', async () => {
+      const adapter = await readyWith(makeLidStore());
+      expect(await adapter.resolveContactPhone('628333.1@c.us')).toBeNull();
+      expect(await adapter.resolveContactPhone('628333.1:5@s.whatsapp.net')).toBeNull();
     });
 
     it.each(['history', 'contact', 'signal'])(
@@ -10395,7 +10428,7 @@ describe('BaileysAdapter chat writes keyed to a message (#1891)', () => {
 
   // The stored lookup normalizes the id and finds the chat's rows, but the patch would be indexed by the
   // id as written, which names no chat on the phone.
-  it.each(['120363@G.US', '628111', ' 628111@c.us', '628111:5@s.whatsapp.net', '484848@hosted.lid'])(
+  it.each(['628111', ' 628111@c.us', '628111:5@s.whatsapp.net', '484848@hosted.lid'])(
     'keys no write to a stored message or to none for %j, which is not how the engine keys a chat',
     async chatId => {
       const adapter = await ready();
@@ -10414,6 +10447,25 @@ describe('BaileysAdapter chat writes keyed to a message (#1891)', () => {
       expect(fakeSock.readMessages).not.toHaveBeenCalled();
     },
   );
+
+  // The chat's jid folds the case, so the write is indexed by the chat as WhatsApp writes it.
+  it.each([
+    ['120363@G.US', '120363@g.us'],
+    ['628111@C.US', '628111@s.whatsapp.net'],
+  ])('keys a write to the stored message for %j, written in upper case, as %j', async (chatId, jid) => {
+    const adapter = await ready();
+    fakeSock.fire('chats.upsert', [{ id: '120363@g.us' }, { id: '628111@s.whatsapp.net' }]);
+    const stored = lookup({ id: 'S1', fromMe: true, timestamp: 1690000000 });
+
+    await expect(adapter.clearChatMessages(chatId, stored)).resolves.toBe(true);
+    expect(fakeSock.chatModify).toHaveBeenCalledWith(
+      {
+        clear: true,
+        lastMessages: [{ key: { remoteJid: jid, fromMe: true, id: 'S1' }, messageTimestamp: 1690000000 }],
+      },
+      jid,
+    );
+  });
 
   it('still keys a write to the message in memory for a phone id spelled in upper case', async () => {
     const adapter = await ready();
@@ -13630,7 +13682,7 @@ describe('BaileysAdapter keeps the message store in step with edits and deletes'
           const delivery = ticket();
           const change = ticket();
           const tickets = [delivery, change];
-          await startWith({
+          const adapter = await startWith({
             admitInbound: jest.fn(() => tickets.shift()),
             onMessage: jest.fn(() => ({ settled: answer().promise })),
             ...sessionCallbacks(),
@@ -13645,6 +13697,8 @@ describe('BaileysAdapter keeps the message store in step with edits and deletes'
           expect(delivery.drop).not.toHaveBeenCalled();
           open(1);
           await settleAll();
+          // The answer never comes, so the change stays parked for five minutes unless a teardown lets it go.
+          await adapter.disconnect();
         },
       );
 
@@ -15171,4 +15225,210 @@ describe('BaileysAdapter: a handed-back change across a logout WhatsApp does not
     expect(await handing).toBe(true);
     expect(onMessageReaction).toHaveBeenCalledTimes(1);
   });
+});
+
+// WhatsApp writes every id in lower case and Baileys compares them exactly, so `@G.US` named no chat it knew.
+describe('BaileysAdapter and an id written in upper case', () => {
+  const GROUP = '120363401234567890@g.us';
+  const WRITTEN = '120363401234567890@G.US';
+  const message = {
+    key: { remoteJid: GROUP, fromMe: false, id: 'G1', participant: '628111@s.whatsapp.net' },
+    message: { conversation: 'hi' },
+    messageTimestamp: 1700000020,
+  };
+
+  beforeEach(() => {
+    fakeSock.user = { id: '628999:1@s.whatsapp.net', name: 'Me' };
+    fakeSock.resetEmitter();
+    jest.clearAllMocks();
+  });
+
+  const ready = async (): Promise<BaileysAdapter> => {
+    const adapter = newAdapter();
+    await adapter.initialize({});
+    fakeSock.fire('connection.update', { connection: 'open' });
+    fakeSock.fire('messages.upsert', { type: 'notify', messages: [message] });
+    await new Promise(r => setImmediate(r));
+    return adapter;
+  };
+  const modified = () =>
+    fakeSock.chatModify.mock.calls.map(([change, jid]): unknown[] => [
+      jid,
+      ((change as { lastMessages?: Array<{ key: { id: string } }> }).lastMessages ?? []).map(m => m.key.id),
+    ]);
+
+  it('mutes the group', async () => {
+    const adapter = await ready();
+
+    await adapter.muteChat(WRITTEN, null);
+
+    expect(modified()).toEqual([[GROUP, []]]);
+  });
+
+  it('archives the group keyed to the last message it holds for it', async () => {
+    const adapter = await ready();
+
+    await expect(adapter.archiveChat(WRITTEN, true)).resolves.toBe(true);
+
+    expect(modified()).toEqual([[GROUP, ['G1']]]);
+  });
+
+  // After a restart memory holds no message of the chat, and the gateway's stored row keys the archive.
+  it('archives the group keyed to the stored message when memory holds none', async () => {
+    const adapter = newAdapter();
+    await adapter.initialize({});
+    fakeSock.fire('connection.update', { connection: 'open' });
+    const stored = () => Promise.resolve({ id: 'G1', fromMe: false, author: '628111@c.us', timestamp: 1700000020 });
+
+    await expect(adapter.archiveChat(WRITTEN, true, stored)).resolves.toBe(true);
+
+    expect(modified()).toEqual([[GROUP, ['G1']]]);
+  });
+
+  it('asks WhatsApp for the phone of a privacy id', async () => {
+    const adapter = await ready();
+    const getPNForLID = jest.fn().mockResolvedValue('628111@s.whatsapp.net');
+    fakeSock.signalRepository = { lidMapping: { getLIDForPN: jest.fn(), getPNForLID } };
+
+    await adapter.resolveContactPhone('484848484848@LID');
+
+    expect(getPNForLID.mock.calls).toEqual([['484848484848@lid']]);
+  });
+
+  it('forwards a message of the group named as its source', async () => {
+    const adapter = await ready();
+    fakeStore.getMessage.mockResolvedValue(message);
+
+    await adapter.forwardMessage(WRITTEN, '628222@s.whatsapp.net', 'G1');
+
+    expect(fakeSock.sendMessage).toHaveBeenCalledWith('628222@s.whatsapp.net', { forward: message }, uploadOption());
+  });
+
+  // A plugin reads a group with the id it was handed; the group routes write it canonical first.
+  it('reads the group', async () => {
+    const adapter = await ready();
+    fakeSock.groupMetadata.mockResolvedValue({ id: GROUP, subject: 'G', participants: [] });
+
+    await adapter.getGroupInfo(WRITTEN);
+
+    expect(fakeSock.groupMetadata.mock.calls).toEqual([[GROUP]]);
+  });
+
+  it('reads the picture of a privacy id', async () => {
+    const adapter = await ready();
+    fakeSock.profilePictureUrl.mockResolvedValue('https://pps.whatsapp.net/p.jpg');
+
+    await adapter.getProfilePicture('484848484848@LID');
+
+    expect(fakeSock.profilePictureUrl.mock.calls).toEqual([['484848484848@lid', 'image']]);
+  });
+
+  it('sends to a broadcast list', async () => {
+    const adapter = await ready();
+    fakeSock.sendMessage.mockResolvedValue({ key: { id: 'B1', fromMe: true }, messageTimestamp: 1700000030 });
+
+    await adapter.sendTextMessage('1700000000@BROADCAST', 'hi');
+
+    expect(fakeSock.sendMessage.mock.calls.map(([jid]) => jid as unknown)).toStrictEqual(['1700000000@broadcast']);
+  });
+});
+
+// WhatsApp Web reads `<n>.0@c.us` as the account `<n>`, the `.0` naming its agent, and so must every action addressed
+// through Baileys, which would otherwise put the suffix in the user part.
+describe('BaileysAdapter and a phone id with the .0 agent suffix', () => {
+  beforeEach(() => {
+    fakeSock.user = { id: '628999:1@s.whatsapp.net', name: 'Me' };
+    fakeSock.resetEmitter();
+    jest.clearAllMocks();
+  });
+
+  const ready = async (): Promise<BaileysAdapter> => {
+    const adapter = newAdapter();
+    await adapter.initialize({});
+    fakeSock.fire('connection.update', { connection: 'open' });
+    return adapter;
+  };
+
+  it('mutes the chat of the number', async () => {
+    const adapter = await ready();
+
+    await adapter.muteChat('6281234567890.0@c.us', null);
+
+    expect(fakeSock.chatModify.mock.calls.map(([, jid]) => jid as unknown)).toStrictEqual([
+      '6281234567890@s.whatsapp.net',
+    ]);
+  });
+
+  it('shows typing in the chat of the number', async () => {
+    const adapter = await ready();
+
+    await adapter.sendChatState('6281234567890.0@c.us', 'typing');
+
+    expect(fakeSock.sendPresenceUpdate.mock.calls).toEqual([['composing', '6281234567890@s.whatsapp.net']]);
+  });
+
+  // After a restart memory holds no message of the chat, and the gateway's stored row keys the write. The suffix names
+  // the account however often it is written, on a privacy id as on a phone id.
+  const stored = () => Promise.resolve({ id: 'S1', fromMe: false, timestamp: 1700000020 });
+  const suffixed = [
+    ['6281234567890@c.us', '6281234567890@s.whatsapp.net'],
+    ['6281234567890.0@c.us', '6281234567890@s.whatsapp.net'],
+    ['6281234567890.0.0@c.us', '6281234567890@s.whatsapp.net'],
+    ['6281234567890.0.0.0@c.us', '6281234567890@s.whatsapp.net'],
+    ['484848484848@lid', '484848484848@lid'],
+    ['484848484848.0@lid', '484848484848@lid'],
+    ['484848484848.0.0@lid', '484848484848@lid'],
+    ['484848484848.0.0.0@lid', '484848484848@lid'],
+  ];
+
+  it.each(suffixed)(
+    'archives the chat of %s as %s, keyed to the stored message when memory holds none',
+    async (id, jid) => {
+      const adapter = await ready();
+
+      await expect(adapter.archiveChat(id, true, stored)).resolves.toBe(true);
+
+      expect(
+        fakeSock.chatModify.mock.calls.map(([change, target]): unknown[] => [
+          target,
+          ((change as { lastMessages?: Array<{ key: { id: string } }> }).lastMessages ?? []).map(m => m.key.id),
+        ]),
+      ).toEqual([[jid, ['S1']]]);
+    },
+  );
+
+  // A device suffix, surrounding space or the hosted dialect is not how the engine keys a chat, however the agent is
+  // written.
+  it.each(['6281234567890.0.0:5@c.us', ' 6281234567890.0.0@c.us', '6281234567890.0.0@hosted'])(
+    'keys no archive of %j to the stored message',
+    async id => {
+      const adapter = await ready();
+
+      await expect(adapter.archiveChat(id, true, stored)).resolves.toBe(false);
+
+      expect(fakeSock.chatModify).not.toHaveBeenCalled();
+    },
+  );
+
+  it('remembers the phone WhatsApp gives for a privacy id under the account itself', async () => {
+    const adapter = await ready();
+    const getPNForLID = jest.fn().mockResolvedValue('6281234567890@s.whatsapp.net');
+    fakeSock.signalRepository = { lidMapping: { getLIDForPN: jest.fn(), getPNForLID } };
+
+    await expect(adapter.resolveContactPhone('484848484848.0@lid')).resolves.toBe('6281234567890');
+    await expect(adapter.resolveContactPhone('484848484848@lid')).resolves.toBe('6281234567890');
+
+    expect(getPNForLID.mock.calls).toEqual([['484848484848@lid']]);
+  });
+
+  it.each(suffixed)(
+    'marks the chat of %s read as %s, up to the stored message it received when memory holds none',
+    async (id, jid) => {
+      const adapter = await ready();
+
+      await expect(adapter.sendSeen(id, undefined, undefined, stored)).resolves.toBe(true);
+
+      expect(fakeSock.readMessages).toHaveBeenCalledWith([{ remoteJid: jid, fromMe: false, id: 'S1' }]);
+    },
+  );
 });

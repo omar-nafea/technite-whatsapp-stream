@@ -877,7 +877,9 @@
       "restricted": "{{count}} ausgewählt",
       "save": "Speichern",
       "choose": "Sitzungen wählen",
-      "leaveAll": "Für alle Sitzungen belassen"
+      "leaveAll": "Für alle Sitzungen belassen",
+      "tooMany": "Zu viele Sitzungen ({{count}}): Ein Schlüssel darf höchstens {{max}} auflisten.",
+      "invalid": "Keine Sitzungs-ID, die ein Schlüssel aufnehmen kann: {{value}}. Wähle sie ab."
     },
     "edit": {
       "title": "Schlüsselzugriff bearbeiten",
@@ -894,7 +896,12 @@
     "ips": {
       "label": "Erlaubte IP-Adressen (optional)",
       "hint": "Eine IP-Adresse oder ein CIDR-Bereich pro Zeile. Leer lassen, um jede Adresse zuzulassen.",
-      "invalid": "Keine IPv4-Adresse und kein CIDR-Bereich: {{value}}"
+      "invalid": "Keine IPv4-Adresse und kein CIDR-Bereich: {{value}}",
+      "ownCreateHint": "Eine IP-Adresse oder ein CIDR-Bereich pro Zeile, innerhalb der Liste deines aktuellen API-Schlüssels. Leer lassen, um diese Liste zu übernehmen.",
+      "ownCreateNamedHint": "Eine IP-Adresse oder ein CIDR-Bereich pro Zeile, innerhalb der Liste deines aktuellen API-Schlüssels. Diese Liste ist länger, als ein neuer Schlüssel übernehmen kann, daher darf dieses Feld nicht leer bleiben.",
+      "ownEditHint": "Eine IP-Adresse oder ein CIDR-Bereich pro Zeile, innerhalb der Liste deines aktuellen API-Schlüssels. Die Liste dieses Schlüssels darf nicht leer bleiben.",
+      "outsideOwn": "Nicht innerhalb der Liste deines aktuellen API-Schlüssels: {{value}}",
+      "tooMany": "Zu viele IP-Adressen und -Bereiche ({{count}}): Ein Schlüssel darf höchstens {{max}} auflisten."
     },
     "chats": {
       "label": "Chat-Zugriff (optional)",
@@ -907,7 +914,10 @@
       "label": "Läuft ab am (optional)",
       "hint": "In der Zeitzone dieses Browsers. Leer lassen für einen Schlüssel, der nie abläuft.",
       "clear": "Ablauf entfernen",
-      "invalid": "Datum und Uhrzeit vollständig eingeben, höchstens bis zum Jahr 9999, oder das Feld leeren, damit der Schlüssel nie abläuft."
+      "invalid": "Datum und Uhrzeit vollständig eingeben, höchstens bis zum Jahr 9999, oder das Feld leeren, damit der Schlüssel nie abläuft.",
+      "ownCreateHint": "In der Zeitzone dieses Browsers, höchstens bis zum Ablauf deines aktuellen API-Schlüssels. Leer lassen, um diesen Ablauf zu übernehmen.",
+      "ownEditHint": "In der Zeitzone dieses Browsers, höchstens bis zum Ablauf deines aktuellen API-Schlüssels. Der Ablauf dieses Schlüssels kann nicht entfernt werden.",
+      "ownInvalid": "Datum und Uhrzeit vollständig eingeben, höchstens bis zum Ablauf deines aktuellen API-Schlüssels."
     }
   },
   "logs": {

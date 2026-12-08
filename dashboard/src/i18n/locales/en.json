@@ -877,7 +877,9 @@
       "restricted": "{{count}} selected",
       "save": "Save",
       "choose": "Choose sessions",
-      "leaveAll": "Leave for all sessions"
+      "leaveAll": "Leave for all sessions",
+      "tooMany": "Too many sessions ({{count}}): a key may list at most {{max}}.",
+      "invalid": "Not a session ID a key can hold: {{value}}. Untick it."
     },
     "edit": {
       "title": "Edit key access",
@@ -894,7 +896,12 @@
     "ips": {
       "label": "Allowed IP addresses (optional)",
       "hint": "One IP address or CIDR range per line. Leave empty to accept any address.",
-      "invalid": "Not an IPv4 address or CIDR range: {{value}}"
+      "invalid": "Not an IPv4 address or CIDR range: {{value}}",
+      "ownCreateHint": "One IP address or CIDR range per line, within the list of your current API key. Leave empty to use that list.",
+      "ownCreateNamedHint": "One IP address or CIDR range per line, within the list of your current API key. That list is longer than a new key can take, so this field cannot be left empty.",
+      "ownEditHint": "One IP address or CIDR range per line, within the list of your current API key. This key's list cannot be left empty.",
+      "outsideOwn": "Not within the list of your current API key: {{value}}",
+      "tooMany": "Too many IP addresses and ranges ({{count}}): a key may list at most {{max}}."
     },
     "chats": {
       "label": "Chat access (optional)",
@@ -907,7 +914,10 @@
       "label": "Expires at (optional)",
       "hint": "In this browser's time zone. Leave empty for a key that never expires.",
       "clear": "Remove expiry",
-      "invalid": "Enter a complete date and time no later than the year 9999, or clear the field for a key that never expires."
+      "invalid": "Enter a complete date and time no later than the year 9999, or clear the field for a key that never expires.",
+      "ownCreateHint": "In this browser's time zone, no later than the expiry of your current API key. Leave empty to use that expiry.",
+      "ownEditHint": "In this browser's time zone, no later than the expiry of your current API key. This key's expiry cannot be removed.",
+      "ownInvalid": "Enter a complete date and time no later than the expiry of your current API key."
     }
   },
   "logs": {
