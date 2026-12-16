@@ -12,6 +12,7 @@ type WebhookEvent = string
 // Events a webhook may subscribe to, mirroring the server's WEBHOOK_EVENTS
 // catalog (src/modules/webhook/dto/webhook.dto.ts).
 const (
+	// BEGIN GENERATED: WebhookEvent
 	EventMessageReceived      WebhookEvent = "message.received"
 	EventMessageSent          WebhookEvent = "message.sent"
 	EventMessageAck           WebhookEvent = "message.ack"
@@ -20,6 +21,7 @@ const (
 	EventMessageRevoked       WebhookEvent = "message.revoked"
 	EventMessageReaction      WebhookEvent = "message.reaction"
 	EventMessageEdited        WebhookEvent = "message.edited"
+	EventStatusReceived       WebhookEvent = "status.received"
 	EventSessionStatus        WebhookEvent = "session.status"
 	EventSessionQR            WebhookEvent = "session.qr"
 	EventSessionAuthenticated WebhookEvent = "session.authenticated"
@@ -29,16 +31,17 @@ const (
 	EventPresenceUpdate       WebhookEvent = "presence.update"
 	EventEventResponse        WebhookEvent = "event.response"
 	EventPollVote             WebhookEvent = "poll.vote"
-	EventCallAccepted         WebhookEvent = "call.accepted"
-	EventCallRejected         WebhookEvent = "call.rejected"
-	EventCallMissed           WebhookEvent = "call.missed"
+	EventChatUpdate           WebhookEvent = "chat.update"
 	EventGroupJoin            WebhookEvent = "group.join"
 	EventGroupLeave           WebhookEvent = "group.leave"
 	EventGroupUpdate          WebhookEvent = "group.update"
 	EventGroupJoinRequest     WebhookEvent = "group.join_request"
 	EventCallReceived         WebhookEvent = "call.received"
-	EventStatusReceived       WebhookEvent = "status.received"
+	EventCallAccepted         WebhookEvent = "call.accepted"
+	EventCallRejected         WebhookEvent = "call.rejected"
+	EventCallMissed           WebhookEvent = "call.missed"
 	EventAll                  WebhookEvent = "*"
+	// END GENERATED: WebhookEvent
 )
 
 // GroupEventChanges is the metadata delta on a group.update event. Fields are

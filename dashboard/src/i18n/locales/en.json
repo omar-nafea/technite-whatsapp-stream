@@ -189,7 +189,12 @@
       "post": "Post",
       "posted": "Status posted",
       "postFailed": "Could not post the status",
-      "imageFile": "Status image"
+      "imageFile": "Status image",
+      "manualRecipientPlaceholder": "Phone number or JID (e.g. +628123456789)",
+      "manualRecipientsEmpty": "Add at least one phone number or JID.",
+      "invalidRecipient": "Enter a valid phone number with country code or WhatsApp ID (@c.us, @s.whatsapp.net, or @lid).",
+      "addRecipient": "Add",
+      "removeRecipient": "Remove {{recipient}}"
     },
     "channels": {
       "notSupported": "Channels are not supported on the Baileys engine.",
@@ -208,7 +213,9 @@
       "clickButton": "Failed to click button",
       "fileTooLarge": "File is too large (max 18 MB)",
       "searchHitSessionNotReady": "The session of this message is not connected",
-      "searchHitChatNotListed": "The chat of this message could not be found in the list"
+      "searchHitChatNotListed": "The chat of this message could not be found in the list",
+      "sendUncertainTitle": "Message outcome uncertain",
+      "sendUncertain": "Outcome uncertain. Check the chat before resending."
     },
     "loadMessagesError": "Couldn't load messages. Check the server logs.",
     "messageStatus": {
@@ -221,6 +228,13 @@
     "today": "Today",
     "switchSession": "Switch session",
     "searchMessages": "Search messages",
+    "alerts": {
+      "toggle": "New message alerts for this session",
+      "blocked": "Notifications are blocked for this site, so only the sound plays. Allow them in the browser's site settings to see who wrote.",
+      "unsupported": "This browser cannot show notifications, so only the sound plays.",
+      "insecure": "Browser notifications need the dashboard over HTTPS or on localhost, so only the sound plays."
+    },
+    "tooManySubscriptions": "Some live updates and alerts are missing: this connection follows too many sessions. Turn off alerts for other sessions, or reduce the number of sessions.",
     "clearSearch": "Clear search",
     "filters": {
       "label": "Filter chats",
@@ -282,6 +296,7 @@
       "name": "Group name",
       "picture": "Group picture",
       "pictureHint": "Click this field to choose a new group picture.",
+      "pictureUnsupported": "Only JPEG, PNG, and WebP images are supported.",
       "readOnlyHint": "Only group admins can change this group.",
       "description": "Description",
       "descriptionPlaceholder": "Group description (optional)",
@@ -393,7 +408,8 @@
     "help": "Need help?",
     "viewDocs": "View Documentation",
     "footer": "Made with ❤️ by Yudhi Armyndharis and the OpenWA Community",
-    "version": "v{{version}} · {{date}}"
+    "version": "v{{version}} · {{date}}",
+    "logoutIncomplete": "Sign-out did not reach the gateway. Your browser session cookie may still be active until you sign in again or clear site cookies."
   },
   "dashboard": {
     "title": "Dashboard",
@@ -493,6 +509,12 @@
       "teardownPendingTitle": "Session Starting",
       "teardownPending": "A credential teardown for this session is still settling. Wait a moment and try again.",
       "errorTitle": "Start Failed"
+    },
+    "relink": {
+      "title": "Relink Session on This Node",
+      "message": "Stored credentials for session <strong>\"{{name}}\"</strong> are on another node.",
+      "warning": "Relinking starts a fresh pairing on this node and requires scanning a new QR code or entering a pairing code.",
+      "confirm": "Relink Session"
     },
     "qr": {
       "title": "Scan QR Code",
@@ -713,6 +735,7 @@
       "presence.update": "When a subscribed chat comes online, types or goes offline",
       "event.response": "When a guest answers a WhatsApp event invitation (going, not going, maybe) (Baileys only)",
       "poll.vote": "When a voter selects or clears options on a poll",
+      "chat.update": "When a chat is muted, unmuted, archived or unarchived",
       "group.join": "When participants join or are added to a group",
       "group.leave": "When participants leave or are removed from a group",
       "group.update": "When a group's name, description or settings change",
@@ -1069,8 +1092,11 @@
       },
       "progress": "Sent {{sent}} of {{total}} · {{failed}} failed · {{pending}} pending",
       "cancel": "Cancel Batch",
-      "cancelling": "Cancelling..."
-    }
+      "cancelling": "Cancelling...",
+      "progressUnavailable": "Live progress polling requires the messages:read permission."
+    },
+    "uncertainLabel": "Outcome Uncertain",
+    "sendUncertain": "Outcome uncertain. Check the chat before resending."
   },
   "numberChecker": {
     "subtitle": "Verify if phone numbers have active WhatsApp accounts silently without sending messages",
