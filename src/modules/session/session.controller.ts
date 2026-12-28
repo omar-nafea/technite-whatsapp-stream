@@ -15,7 +15,16 @@ import {
   Res,
 } from '@nestjs/common';
 import type { Response } from 'express';
-import { ApiTags, ApiOperation, ApiResponse, ApiParam, ApiQuery, ApiExtraModels, getSchemaPath } from '@nestjs/swagger';
+import {
+  ApiTags,
+  ApiBody,
+  ApiOperation,
+  ApiResponse,
+  ApiParam,
+  ApiQuery,
+  ApiExtraModels,
+  getSchemaPath,
+} from '@nestjs/swagger';
 import { SessionService } from './session.service';
 import { MAX_SESSION_ID_LENGTH, SessionIdPipe } from './session-id.pipe';
 import { MAX_SESSION_CONFIG_BYTES } from './dto/recognised-session-config.validator';
@@ -100,6 +109,11 @@ export class SessionController {
   // specific sessions cannot create one. Different metadata key from @SessionScoped; they coexist.
   @RequireUnscopedKey()
   @ApiOperation({ summary: 'Create a new WhatsApp session' })
+  // Stated whole: a body built from the schema holds every property, and no proxyUrl works everywhere.
+  @ApiBody({
+    type: CreateSessionDto,
+    examples: { minimal: { summary: 'A session with the default settings', value: { name: 'my-bot' } } },
+  })
   @ApiResponse({
     status: 201,
     description: 'Session created',
@@ -241,6 +255,13 @@ export class SessionController {
       'per start and therefore apply on the next start.',
   })
   @ApiParam({ name: 'sessionId', description: 'Session ID' })
+  // Stated whole: a body built from the schema would set every key of the session, quiet hours among them.
+  @ApiBody({
+    type: UpdateSessionConfigDto,
+    examples: {
+      oneKey: { summary: 'One key; an omitted one keeps its value', value: { linkPreview: false } },
+    },
+  })
   @ApiResponse({
     status: 200,
     description: 'Updated session configuration',
@@ -257,7 +278,7 @@ export class SessionController {
     await this.auditService.logInfo(AuditAction.SESSION_CONFIG_UPDATED, {
       sessionId: id,
       // The resulting state, not the request: a merge patch is meaningless in an audit trail without
-      // knowing what it merged into. Only the four recognised keys, never the raw column.
+      // knowing what it merged into. Only the five recognised keys, never the raw column.
       metadata: { ...config },
     });
     return config;
@@ -335,13 +356,20 @@ export class SessionController {
       'remove nothing. Ownership loss stops later deletion units; earlier batches may already be committed.',
   })
   @ApiResponse({
+    status: 421,
+    description:
+      "This node does not hold the session's stored credentials; sent by a node to a peer during " +
+      'paired-node routing, and seen by a client only while an older node relays it during an upgrade; retry.',
+  })
+  @ApiResponse({
     status: 503,
     description:
       'The session could not be read, checked, claimed or recorded for the delete because the database did not ' +
       'answer (nothing is deleted; a delete whose record the database did not confirm may have been recorded, and ' +
       'repeating it is safe), or, on SQLite, another database transaction stayed open for 10 s before a delete ' +
       'transaction (no further rows are removed), or, on PostgreSQL, a restore is replacing the database (nothing is ' +
-      'torn down or removed). Retry the delete.',
+      "torn down or removed), or the node holding this session's stored credentials could not be reached or " +
+      'verified (nothing is deleted). Retry the delete.',
   })
   async delete(@Param('sessionId', SessionIdPipe) id: string): Promise<void> {
     const session = await this.sessionService.findOneForDelete(id);
@@ -390,8 +418,11 @@ export class SessionController {
       'effect runs before this refusal. Also returned when another node currently holds this ' +
       "session's engine: only the owner may start it, and the claim is refused before any engine " +
       'is launched, so no second connection to the account is opened. Also returned with `code: ' +
-      "SESSION_CREDENTIALS_ON_OTHER_NODE` when this session's stored credentials live on another node " +
-      'and `relink=true` was not passed. Also returned, with no `code`, ' +
+      "SESSION_CREDENTIALS_ON_OTHER_NODE` only on a node with `NODE_URL` set when this session's stored " +
+      'credentials are absent locally and not owned by this node (paired on another node or not yet ' +
+      'recorded on a pairing node) and `relink=true` was not passed, or with `code: ' +
+      'SESSION_CREDENTIALS_SUPERSEDED` when local credentials differ from the set recorded at the ' +
+      "session's last `READY` on another node. Also returned, with no `code`, " +
       'when a stop, a logout or force-kill that found a running engine, or a data import (`stopOrphans`) ' +
       'of this session began or finished while the start was waiting, or a delete of it was still ' +
       'running: the start yields and launches nothing. After a stop or force-kill, a new POST /start ' +
@@ -399,12 +430,19 @@ export class SessionController {
       'retry answers 404.',
   })
   @ApiResponse({
+    status: 421,
+    description:
+      "This node does not hold the session's stored credentials; sent by a node to a peer during " +
+      'paired-node routing, and seen by a client only while an older node relays it during an upgrade; retry.',
+  })
+  @ApiResponse({
     status: 503,
     description:
       'The gateway is shutting down, the session could not be checked (the database could not serve the read) or ' +
       'claimed for this node, or, on PostgreSQL, a restore is running where the start would take over the session ' +
-      "from a lapsed node (nothing was launched), or the engine's browser or socket connection died during " +
-      'launch and the one automatic retry failed too (no engine is left running); the start can be retried.',
+      'from a lapsed node (nothing was launched), or when `SESSION_PROXY_SECRET` is set and the paired node ' +
+      "answered without a valid membership proof (nothing was launched), or the engine's browser or socket " +
+      'connection died during launch and the one automatic retry failed too (no engine is left running); the start can be retried.',
   })
   @ApiResponse({
     status: 504,
@@ -759,7 +797,8 @@ export class SessionController {
       'Returns `{ success }`. `false` means the engine declined to act: the Baileys engine sends the ' +
       'read receipt against the newest message the chat received that it holds in memory, else the ' +
       'newest received one the gateway stored, so a chat with neither (one holding only the ' +
-      "account's own sends included) is reported as declined rather than marked read. The " +
+      "account's own sends included), or a `messageIds` list of nothing but own sends, is reported as declined " +
+      'rather than marked read. The ' +
       'whatsapp-web.js engine reads the chat from the page and needs no local history.',
     type: SessionActionResponseDto,
   })
@@ -910,7 +949,9 @@ export class SessionController {
       'Returns `{ success }`. `false` means the engine declined to act. The Baileys engine keys the mark ' +
       "to the chat's newest message in memory, else the newest stored one, else sends it without one for a " +
       'chat the session knows; an id it knows no chat for answers `false`, and so does an archived chat ' +
-      'with no known message, which the phone leaves unmarked without one.',
+      'with no known message, which the phone leaves unmarked without one. The whatsapp-web.js engine answers the ' +
+      'state of the chat once WhatsApp Web has stored the change: `false` for a chat it does not know, a channel, or ' +
+      'a mark that was not stored.',
     type: SessionActionResponseDto,
   })
   @ApiResponse({ status: 400, description: SESSION_NOT_STARTED_400 })
@@ -981,7 +1022,9 @@ export class SessionController {
       'Returns `{ success }`. `false` means the engine declined to act. The Baileys engine keys the ' +
       "change to the chat's newest message in memory, else the newest stored one, else sends it " +
       'without one, which WhatsApp applies as well, for a chat the session knows; an id it knows no ' +
-      'chat for answers `false`.',
+      'chat for answers `false`. The whatsapp-web.js engine answers the state of the chat once WhatsApp Web has stored ' +
+      'the change: `false` for a chat it does not know, a change that was not stored, or an opposite one of the same ' +
+      'moment that came after it.',
     type: SessionActionResponseDto,
   })
   @ApiResponse({ status: 400, description: SESSION_NOT_STARTED_400 })
@@ -1049,17 +1092,19 @@ export class SessionController {
   @ApiResponse({
     status: 200,
     description:
-      'Returns `{ success }`. `false` means the engine declined, and only a pin can: WhatsApp allows ' +
-      'at most three pinned chats and the whatsapp-web.js engine reports the refusal. Unpinning always ' +
-      'succeeds, and the Baileys engine always reports success because it cannot observe the cap.',
+      'Returns `{ success }`. `false` means the chat is not pinned (or not unpinned) as asked. WhatsApp allows ' +
+      'at most three pinned chats, so the whatsapp-web.js engine answers it for a fourth; it answers the state of the ' +
+      'chat once WhatsApp Web has stored the change, so a change that was not stored, or an opposite one of the same ' +
+      'moment that came after it, reads the same. The Baileys engine always reports success because it cannot observe ' +
+      'the cap.',
     type: SessionActionResponseDto,
   })
   @ApiResponse({
     status: 400,
     description:
       `${SESSION_NOT_STARTED_400} Also a chatId the session cannot resolve. An unknown chat is reported here ` +
-      'rather than as `success: false`, which on this route means only that the three-pin cap ' +
-      'refused a real chat. The Baileys engine answers `success: true` for a chat it has never seen, and `400` ' +
+      'rather than as `success: false`, which on this route speaks of a real chat, such as one that the ' +
+      'three-pin cap refused. The Baileys engine answers `success: true` for a chat it has never seen, and `400` ' +
       'for a phone chatId held under a LID that neither the stored mapping nor a WhatsApp lookup pairs.',
   })
   @ApiResponse({ status: 404, description: 'Session not found' })

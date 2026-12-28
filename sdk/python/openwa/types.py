@@ -240,9 +240,7 @@ class SuccessResult(TypedDict, total=False):
 class ParticipantResult(TypedDict):
     """One entry per requested participant, in the order they were requested.
 
-    ``success`` is true only when the engine confirmed the change for this participant. Engines that
-    confirm the batch rather than each member report one success entry per requested id, so a true
-    here does not always mean the engine spoke about that participant individually.
+    ``success`` is true only when the engine confirmed the change for this participant.
     """
 
     id: str
@@ -398,6 +396,19 @@ class UpdateSessionProxyRequest(TypedDict, total=False):
     proxyUrl: str | None
 
 
+class QuietHoursSetting(TypedDict):
+    """A quiet-hours window in whole local hours.
+
+    ``start`` is inclusive and ``end`` exclusive (0-23, not equal), wrapping midnight when ``start > end``;
+    ``timeZone`` is an IANA zone and defaults to ``SEND_QUIET_HOURS_TZ``, or UTC. Sends inside the window
+    are refused with ``429 SEND_PACING_LIMITED``.
+    """
+
+    start: int
+    end: int
+    timeZone: NotRequired[str]
+
+
 class SessionConfig(TypedDict):
     """A session's effective runtime configuration.
 
@@ -410,6 +421,7 @@ class SessionConfig(TypedDict):
     maxReconnectAttempts: int | None
     reconnectBaseDelay: int
     linkPreview: bool | None
+    quietHours: QuietHoursSetting | Literal[False] | None
 
 
 class UpdateSessionConfigRequest(TypedDict, total=False):
@@ -426,6 +438,7 @@ class UpdateSessionConfigRequest(TypedDict, total=False):
     maxReconnectAttempts: int | None
     reconnectBaseDelay: int | None
     linkPreview: bool | None
+    quietHours: QuietHoursSetting | Literal[False] | None
 
 
 class CreateSessionRequest(TypedDict):
@@ -768,6 +781,8 @@ ChatHistoryMessage = TypedDict(
         "ephemeralDuration": NotRequired[int],
         "isForwarded": NotRequired[bool],
         "forwardingScore": NotRequired[int],
+        # On a copy sent beside a photo or video (in HD, for instance): the id of the message it copies.
+        "hdCopyOf": NotRequired[str],
         "author": NotRequired[Jid],
         "mentionedIds": NotRequired[list[str]],
         "call": NotRequired[MessageCall],
@@ -872,6 +887,9 @@ class BulkMessageResponse(TypedDict):
 class BatchError(TypedDict):
     code: str
     message: str
+    # With SEND_PACING_LIMITED: the rule that refused, and the seconds to wait from then on.
+    reason: NotRequired[str]
+    retryAfterSeconds: NotRequired[int]
 
 
 class BatchMessageResult(TypedDict):
@@ -1211,9 +1229,14 @@ class WebhookRedriveResult(TypedDict):
     # Replays that failed again; their rows stay, with attempts raised by one.
     failed: int
     # Selected rows not replayed: a hook cancelled the replay, or the row or its webhook changed during the
-    # call. Rows of a removed, disabled or unsubscribed webhook are left out before the batch and not counted.
+    # call. Also a row whose message has a delete or an edit still waiting to be stored: left as it is and
+    # not counted in remaining. Rows of a removed, disabled or unsubscribed webhook are left out before the
+    # batch and not counted.
     skipped: int
     # Rows the redrive would still take after this call: replayable, in scope, with an active subscribed webhook.
+    # Not counting rows skipped because their message has a change still waiting to be stored; once it is
+    # stored, an announced revoke (`message.revoked`) leaves such a row with no event data, while a delete
+    # through the API or an edit may keep a changed copy (`replayable: true`).
     remaining: int
 
 
@@ -1383,7 +1406,7 @@ class ClickButtonRequest(TypedDict):
 
 
 class StarMessageRequest(TypedDict):
-    """Star or unstar a message. Best-effort on whatsapp-web.js."""
+    """Star or unstar a message. whatsapp-web.js answers 403 for one it will not star."""
 
     chatId: str
     messageId: str

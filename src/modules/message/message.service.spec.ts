@@ -303,6 +303,22 @@ describe('MessageService', () => {
       delete (repository as unknown as { manager?: unknown }).manager;
     });
 
+    it('schema-qualifies messages in the cursor anchor subquery on PostgreSQL custom schemas', async () => {
+      const qb = makeCursorQb([{ id: 'm-2' } as Message]);
+      (repository.createQueryBuilder as jest.Mock).mockReturnValue(qb);
+      (repository as unknown as { manager: unknown }).manager = {
+        connection: { options: { type: 'postgres', schema: 'custom_data' } },
+      };
+
+      try {
+        await service.getMessages('sess-1', { after: 'm-1' });
+        const [clause] = qb.andWhere.mock.calls[0] as [string];
+        expect(clause).toContain('FROM "custom_data"."messages" anchor');
+      } finally {
+        delete (repository as unknown as { manager?: unknown }).manager;
+      }
+    });
+
     /**
      * The unary `+` sort key is SQLite-only. PostgreSQL has no unary `+` for timestamps, and TypeORM
      * leaves the bare `message.createdAt` after it unquoted, so a chat page there would 500.
@@ -1122,6 +1138,36 @@ describe('MessageService', () => {
       });
       expect(repository.update).not.toHaveBeenCalled();
       expect(res).toEqual({ messageId: 'wa-msg-1', timestamp: 1706868000 });
+    });
+
+    it('also stores the edit under the id the engine answers, after the id the caller named', async () => {
+      mockEngine.editMessage.mockResolvedValueOnce({ id: 'true_test@c.us_wa-msg-1', timestamp: 1706868000 });
+
+      await service.editMessage('sess-1', { chatId: 'test@c.us', messageId: 'wa-msg-1', body: 'edited' });
+
+      const source = { kind: 'edit', chatId: 'test@c.us', fromMe: true };
+      expect(messageProjector.recordOutboundMessageEdit.mock.calls).toEqual([
+        ['sess-1', 'wa-msg-1', 'edited', source],
+        ['sess-1', 'true_test@c.us_wa-msg-1', 'edited', source],
+      ]);
+    });
+
+    it.each([
+      ['the id the caller named', 'wa-msg-1'],
+      ['an empty id', ''],
+      ['no id', undefined],
+    ])('stores the edit once when the engine answers %s', async (_what, id) => {
+      mockEngine.editMessage.mockResolvedValueOnce({ id, timestamp: 1706868000 });
+
+      await service.editMessage('sess-1', { chatId: 'test@c.us', messageId: 'wa-msg-1', body: 'edited' });
+
+      expect(messageProjector.recordOutboundMessageEdit).toHaveBeenCalledTimes(1);
+      expect(messageProjector.recordOutboundMessageEdit).toHaveBeenCalledWith(
+        'sess-1',
+        'wa-msg-1',
+        'edited',
+        expect.anything(),
+      );
     });
 
     it('still succeeds when the delegated stored-row update is a no-op (the engine edit already happened)', async () => {

@@ -51,8 +51,9 @@
  * whatsapp-web.js; their rows say `supported` and the adapter really does read stories, so they no
  * longer belong here.
  */
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import * as ts from 'typescript';
 
 export type CapabilityStatus = 'supported' | 'not-available';
 export type RootCause = 'adapter-gap' | 'library-limitation' | 'uncertain';
@@ -99,19 +100,19 @@ export const CURATED_CAPABILITY_EXCEPTIONS: Record<string, MethodCapability> = {
     wwjs: { status: 'supported' },
     baileys: { status: 'supported' },
     evidence:
-      "wwjs GroupChat.addParticipants → per-participant {code,message} object, or a reason STRING on batch refusal (index.d.ts; GroupChat.js) — both mapped at the adapter, and where the page's WAWebChatSendMessages has no sendGroupInviteMessage (the library's invitation sender, gone on current WhatsApp Web builds) the adapter adds with autoSendInviteV4 false, so an invite-only participant is a 403 and no invite is sent; baileys groupParticipantsUpdate(jid,pids,'add') → per-jid [{status:'200'|error}] (Socket/groups.js); per-participant results surface on the HTTP `results` field, a total refusal throws",
+      "wwjs WAWebGroupModifyParticipantsJob.addGroupParticipants, one request for everybody named, sent in-page by the adapter (GroupChat.addParticipants of the library sends one per person) and answered by the code WhatsApp gave each person or, for a refused request, by its own; allowed to whom participants.canAdd() lets add, and where the page's WAWebChatSendMessages has no sendGroupInviteMessage (the library's invitation sender, gone on current WhatsApp Web builds) an invite-only participant is a 403 and no invite is sent; baileys groupParticipantsUpdate(jid,pids,'add') → per-jid [{status:'200'|error}] (Socket/groups.js); per-participant results surface on the HTTP `results` field, a total refusal throws",
   },
   approveGroupMembershipRequests: {
     wwjs: { status: 'supported' },
     baileys: { status: 'supported' },
     evidence:
-      "wwjs Client.approveGroupMembershipRequests(groupId, {requesterIds, sleep}) → per-requester [{requesterId, error?, message}] (index.d.ts; Client.js), requesterIds null = every pending request; baileys groupRequestParticipantsUpdate(jid, pids, 'approve') → per-jid [{status:'200'|error, jid}] (Socket/groups.d.ts; groups.js) — no act-on-all form, so an omitted list enumerates groupRequestParticipantsList first",
+      "wwjs WAWebGroupMembershipRequestsActionJob.membershipApprovalRequestAction, one request for everybody named, sent in-page by the adapter (Client.approveGroupMembershipRequests of the library sends one per person and drops the code of a refused request), no ids = every pending request; baileys groupRequestParticipantsUpdate(jid, pids, 'approve') → per-jid [{status:'200'|error, jid}] (Socket/groups.d.ts; groups.js), which has no act-on-all form, so an omitted list enumerates groupRequestParticipantsList first",
   },
   archiveChat: {
     wwjs: { status: 'supported' },
     baileys: { status: 'supported' },
     evidence:
-      "wwjs Client.archiveChat(chatId)/unarchiveChat(chatId) → Promise<boolean> (index.d.ts) — the CLIENT methods, not Chat.archive(), which resolves void; baileys chatModify({archive,lastMessages}, jid) (Types/Chat.d.ts) keyed to the chat's last message in memory, else the newest stored one, else sent with an empty range for a chat the session knows, which WhatsApp applies as well; an unknown id resolves false",
+      "wwjs Client.archiveChat(chatId)/unarchiveChat(chatId) → Promise<boolean> (index.d.ts) — the CLIENT methods, not Chat.archive(), which resolves void. They only raise the change in the page, so the adapter waits for it there and answers the state of the chat; baileys chatModify({archive,lastMessages}, jid) (Types/Chat.d.ts) keyed to the chat's last message in memory, else the newest stored one, else sent with an empty range for a chat the session knows, which WhatsApp applies as well; an unknown id resolves false",
   },
   getBlockedContacts: {
     wwjs: { status: 'supported' },
@@ -129,7 +130,7 @@ export const CURATED_CAPABILITY_EXCEPTIONS: Record<string, MethodCapability> = {
     wwjs: { status: 'supported' },
     baileys: { status: 'supported' },
     evidence:
-      'baileys groupCreate(subject, participants) → GroupMetadata (Socket/groups.d.ts). wwjs Client.createGroup(title, participants, {autoSendInviteV4: false}) → CreateGroupResult | string (index.d.ts); on WhatsApp Web 2.3000.1056699981 its job WAWebGroupCreateJob is defined only once WAWebNewGroupFlowLoadable has loaded, which the adapter loads in the page first, and the invitation branch the option skips reaches Chat.find, whose findImpl that build lacks (the TypeError #1261 measured). Measured live for #2186: the group was created with its participant added',
+      'baileys <create> request to @g.us, the one Socket/groups.js groupCreate sends, whose answer marks who WhatsApp did not add with an `error` the library drops. wwjs WAWebGroupCreateJob.createGroup(settings, participants), run in-page by the adapter: Client.createGroup hands it announce and restrict as the opposite of what the job reads and drops the status of a refusal; on WhatsApp Web 2.3000.1056699981 the job is defined only once WAWebNewGroupFlowLoadable has loaded, which the adapter loads in the page first. Measured live for #2186: the group was created with its participant added',
   },
   deleteContact: {
     wwjs: { status: 'supported' },
@@ -147,13 +148,13 @@ export const CURATED_CAPABILITY_EXCEPTIONS: Record<string, MethodCapability> = {
     wwjs: { status: 'supported' },
     baileys: { status: 'supported' },
     evidence:
-      "wwjs GroupChat.demoteParticipants → batch {status:200} only (index.d.ts ChangeParticipantsPermissions; GroupChat.js) — a non-200 now throws at the adapter; baileys groupParticipantsUpdate(jid,pids,'demote') → per-jid [{status}] (Socket/groups.js)",
+      "wwjs WAWebModifyParticipantsGroupAction.demoteParticipants(chat, participants) → {status: 207, participants: [{userWid, code}]}, called in-page by the adapter with the members the page lets the account change (GroupChat.demoteParticipants answers {status: 200} for whatever the codes are); baileys groupParticipantsUpdate(jid,pids,'demote') → per-jid [{status}] (Socket/groups.js)",
   },
   editMessage: {
     wwjs: { status: 'supported' },
     baileys: { status: 'supported' },
     evidence:
-      'wwjs Message.edit(content,options?) (index.d.ts; MessageEditOptions); baileys Editable.edit?: WAMessageKey on the text content variant (Types/Message.d.ts, AnyRegularMessageContent) via sendMessage(jid,{text,edit:key})',
+      'wwjs Message.edit(content,options?) (index.d.ts; MessageEditOptions), whose answer is null for a message that cannot be edited any more and carries isSendFailure when the edit was not sent; baileys Editable.edit?: WAMessageKey on the text content variant (Types/Message.d.ts, AnyRegularMessageContent) via sendMessage(jid,{text,edit:key})',
   },
   getCatalog: {
     wwjs: { status: 'not-available', rootCause: 'library-limitation' },
@@ -266,7 +267,7 @@ export const CURATED_CAPABILITY_EXCEPTIONS: Record<string, MethodCapability> = {
     wwjs: { status: 'supported' },
     baileys: { status: 'supported' },
     evidence:
-      'baileys chatModify({pin: boolean}) (ChatModification, Types/Chat.d.ts) -> pinAction indexed by [pin_v1, jid] (Utils/chat-utils.js); wwjs Client.pinChat/unpinChat (index.d.ts), which resolve the NEW pin state and enforce MAX_PIN_COUNT = 3 page-side (Client.js)',
+      'baileys chatModify({pin: boolean}) (ChatModification, Types/Chat.d.ts) -> pinAction indexed by [pin_v1, jid] (Utils/chat-utils.js); wwjs Client.pinChat/unpinChat (index.d.ts), which resolve the NEW pin state and enforce MAX_PIN_COUNT = 3 page-side (Client.js), before the change is stored: the adapter waits for it and answers the state of the chat',
   },
   pinMessage: {
     wwjs: { status: 'supported' },
@@ -284,19 +285,19 @@ export const CURATED_CAPABILITY_EXCEPTIONS: Record<string, MethodCapability> = {
     wwjs: { status: 'supported' },
     baileys: { status: 'supported' },
     evidence:
-      "wwjs GroupChat.promoteParticipants → batch {status:200} only (index.d.ts ChangeParticipantsPermissions; GroupChat.js) — a non-200 now throws at the adapter; baileys groupParticipantsUpdate(jid,pids,'promote') → per-jid [{status}] (Socket/groups.js)",
+      "wwjs WAWebModifyParticipantsGroupAction.promoteParticipants(chat, participants) → {status: 207, participants: [{userWid, code}]}, called in-page by the adapter with the members the page lets the account change (GroupChat.promoteParticipants answers {status: 200} for whatever the codes are); baileys groupParticipantsUpdate(jid,pids,'promote') → per-jid [{status}] (Socket/groups.js)",
   },
   removeParticipants: {
     wwjs: { status: 'supported' },
     baileys: { status: 'supported' },
     evidence:
-      "wwjs GroupChat.removeParticipants → batch {status:200} only (index.d.ts; GroupChat.js) — a non-200 now throws at the adapter instead of being discarded; baileys groupParticipantsUpdate(jid,pids,'remove') → per-jid [{status}] (Socket/groups.js)",
+      "wwjs WAWebModifyParticipantsGroupAction.removeParticipants(chat, participants) → {status: 207, participants: [{userWid, code}]}, called in-page by the adapter with the members the page lets the account change (GroupChat.removeParticipants answers {status: 200} for whatever the codes are); baileys groupParticipantsUpdate(jid,pids,'remove') → per-jid [{status}] (Socket/groups.js)",
   },
   rejectGroupMembershipRequests: {
     wwjs: { status: 'supported' },
     baileys: { status: 'supported' },
     evidence:
-      "same shapes as approveGroupMembershipRequests with the 'Reject' page action (wwjs Client.js) / the 'reject' update action (baileys groups.js)",
+      "same shapes as approveGroupMembershipRequests with the 'Reject' action of the request (wwjs) / the 'reject' update action (baileys groups.js)",
   },
   createCallLink: {
     wwjs: { status: 'supported' },
@@ -353,7 +354,7 @@ export const CURATED_CAPABILITY_EXCEPTIONS: Record<string, MethodCapability> = {
     wwjs: { status: 'supported' },
     baileys: { status: 'supported' },
     evidence:
-      "wwjs Message.star()/unstar() → Promise<void> (index.d.ts) — void, so there is no refusal signal to map, unlike pin; baileys chatModify({star:{messages:[{id,fromMe}],star}}, jid) (Types/Chat.d.ts) — needs the stored key's fromMe, since the same id means different messages depending on direction",
+      "wwjs WAWebChatSendMessages.sendStarMsgs(chat, [msg], star), run in-page by the adapter after the page's own canStarMsg, a refusal when it says no: Message.star()/unstar() → Promise<void> (index.d.ts) say nothing, and are the call only on a build without those functions; baileys chatModify({star:{messages:[{id,fromMe}],star}}, jid) (Types/Chat.d.ts) — needs the stored key's fromMe, since the same id means different messages depending on direction",
   },
   setGroupDescription: {
     wwjs: { status: 'supported' },
@@ -371,7 +372,7 @@ export const CURATED_CAPABILITY_EXCEPTIONS: Record<string, MethodCapability> = {
     wwjs: { status: 'not-available', rootCause: 'library-limitation' },
     baileys: { status: 'supported' },
     evidence:
-      'wwjs 1.34.8 exposes NO member-label setter: 0 hits for memberLabel or member tag in index.d.ts and src/; adapter throws EngineNotSupportedError; baileys updateMemberLabel(jid, memberLabel) (Socket/messages-send.d.ts) relays a GROUP_MEMBER_LABEL_CHANGE protocol message to the group with the label cut by slice(0, 30) (messages-send.js)',
+      'wwjs 1.34.8 exposes NO member-label setter: 0 hits for memberLabel or member tag in index.d.ts and src/; adapter throws EngineNotSupportedError; baileys relayMessage(jid, message, {messageId}) (Socket/messages-send.d.ts) with the GROUP_MEMBER_LABEL_CHANGE protocol message that updateMemberLabel(jid, memberLabel) (messages-send.js) sends too, but without telling the id that WhatsApp acknowledges',
   },
   setGroupInfoAdminsOnly: {
     wwjs: { status: 'supported' },
@@ -478,39 +479,58 @@ export const CURATED_CAPABILITY_EXCEPTIONS: Record<string, MethodCapability> = {
 };
 
 /**
- * The `IWhatsAppEngine` method inventory, read from the interface file itself — the same source of
- * truth `engine-parity.spec.ts` walks with its own copy of this regex. The two readers are bound
- * together by the parity gate's correspondence check: if either drifted, the derived matrix keys
- * and the spec's inventory would disagree and the spec would fail. `\??` is load-bearing — an
- * optional member (`probeLiveness?()`) is still a member.
+ * Extract every callable method name on `IWhatsAppEngine` (including optional and inherited
+ * members across extended capability interfaces) using the TypeScript AST and type checker.
  */
-const MEMBER_RE = /^\s{2}([a-zA-Z][a-zA-Z0-9]*)\??\s*\(/;
+export function extractInterfaceMethodsFromFile(interfacePath: string): string[] {
+  const program = ts.createProgram([interfacePath], {
+    noLib: true,
+    types: [],
+    target: ts.ScriptTarget.ES2022,
+    moduleResolution: ts.ModuleResolutionKind.Node10,
+    skipLibCheck: true,
+  });
+  const sourceFile = program.getSourceFile(interfacePath);
+  if (!sourceFile) {
+    throw new Error(`Cannot derive the engine capability matrix: failed to parse ${interfacePath}`);
+  }
+  const iface = sourceFile.statements.find(
+    (stmt): stmt is ts.InterfaceDeclaration => ts.isInterfaceDeclaration(stmt) && stmt.name.text === 'IWhatsAppEngine',
+  );
+  if (!iface) {
+    throw new Error(`Cannot derive the engine capability matrix: IWhatsAppEngine not found in ${interfacePath}`);
+  }
+  const checker = program.getTypeChecker();
+  const type = checker.getTypeAtLocation(iface);
+  const names = new Set<string>();
+  for (const sym of type.getProperties()) {
+    const isMethod =
+      (sym.flags & ts.SymbolFlags.Method) !== 0 ||
+      Boolean(sym.valueDeclaration && ts.isMethodSignature(sym.valueDeclaration));
+    if (isMethod) {
+      names.add(sym.name);
+    }
+  }
+  return [...names].sort();
+}
 
 function readInterfaceMethods(): string[] {
   // The interface SOURCE is the inventory's source of truth, so it is read from disk when the
-  // matrix is first derived — lazily, on the first engineCapabilityMatrix() call, never at import.
+  // matrix is first derived - lazily, on the first engineCapabilityMatrix() call, never at import.
   // Two layouts resolve it: this file among its sources (ts-jest / ts-node), and this file compiled
-  // into dist inside a checkout (dist/engine → ../../src/engine). A deployment image that ships
-  // only dist cannot read it — a dist-only runtime consumer would still fail at CALL time with the
-  // error below; making the matrix a build-time artifact is the fix if such a consumer ever appears.
+  // into dist inside a checkout (dist/engine -> ../../src/engine).
   const candidates = [
     join(__dirname, 'interfaces', 'whatsapp-engine.interface.ts'),
     join(__dirname, '..', '..', 'src', 'engine', 'interfaces', 'whatsapp-engine.interface.ts'),
   ];
-  const path = candidates.find(p => existsSync(p));
-  if (!path) {
+  const interfacePath = candidates.find(p => existsSync(p));
+  if (!interfacePath) {
     throw new Error(
       `Cannot derive the engine capability matrix: the interface source was not found (tried ${candidates.join(', ')}). ` +
         'The matrix is derived from src/engine/interfaces/whatsapp-engine.interface.ts, which must be present.',
     );
   }
-  const src = readFileSync(path, 'utf8');
-  const names = new Set<string>();
-  for (const line of src.split('\n')) {
-    const match = line.match(MEMBER_RE);
-    if (match) names.add(match[1]);
-  }
-  return [...names].sort();
+  return extractInterfaceMethodsFromFile(interfacePath);
 }
 
 /**

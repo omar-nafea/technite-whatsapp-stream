@@ -454,11 +454,12 @@ export class WebhookDeliveryFailureDto {
 export class RedriveWebhookDeliveriesDto {
   @ApiPropertyOptional({
     description: "Only rows of this session. Narrows within the calling key's allowedSessions, never past it.",
-    example: 'my-session',
+    example: '0a941dac-a965-45e7-b318-74ae8be134f0',
   })
   @IsOptional()
   @ToStrictString()
   @IsString()
+  @MinLength(1)
   @MaxLength(128)
   sessionId?: string;
 
@@ -519,7 +520,8 @@ export class WebhookRedriveResultDto {
   @ApiProperty({
     description:
       'Selected rows not replayed: a hook cancelled the replay, or the row or its webhook changed during the call. ' +
-      'Rows of a removed, disabled or unsubscribed webhook are left out before the batch and not counted.',
+      'Also a row whose message has a delete or an edit still waiting to be stored: left as it is and not counted in ' +
+      '`remaining`. Rows of a removed, disabled or unsubscribed webhook are left out before the batch and not counted.',
     example: 0,
   })
   skipped!: number;
@@ -527,7 +529,9 @@ export class WebhookRedriveResultDto {
   @ApiProperty({
     description:
       'Rows the redrive would still take after this call: replayable, in scope, with an active webhook subscribed ' +
-      'to the event.',
+      'to the event. Not counting rows skipped because their message has a change still waiting to be stored; once ' +
+      'it is stored, an announced revoke (`message.revoked`) leaves such a row with no event data, while a delete ' +
+      'through the API or an edit may keep a changed copy (`replayable: true`).',
     example: 0,
   })
   remaining!: number;

@@ -180,6 +180,8 @@ export interface BatchCancelResponseDto {
 export interface BatchMessageErrorDto {
   code: string;
   message: string;
+  reason?: string;
+  retryAfterSeconds?: number;
 }
 
 export interface BatchMessageResultDto {
@@ -347,6 +349,7 @@ export interface ChatHistoryMessageDto {
   backgroundColor?: string;
   font?: number;
   media?: ChatHistoryMediaDto;
+  hdCopyOf?: string;
   quotedMessage?: ChatHistoryQuotedMessageDto;
   poll?: ChatHistoryPollDto;
   location?: ChatHistoryLocationDto;
@@ -813,6 +816,12 @@ export interface QRCodeResponseDto {
   status: 'created' | 'initializing' | 'qr_ready' | 'authenticating' | 'ready' | 'disconnected' | 'action_required' | 'failed';
 }
 
+export interface QuietHoursSettingDto {
+  start: number;
+  end: number;
+  timeZone?: string;
+}
+
 export interface ReactMessageDto {
   chatId: string;
   messageId: string;
@@ -989,6 +998,7 @@ export interface SessionConfigResponseDto {
   maxReconnectAttempts: number | null;
   reconnectBaseDelay: number;
   linkPreview: boolean | null;
+  quietHours: QuietHoursSettingDto | false | null;
 }
 
 export interface SessionGroupSummaryDto {
@@ -1135,6 +1145,7 @@ export interface UpdateSessionConfigDto {
   maxReconnectAttempts?: number | null;
   reconnectBaseDelay?: number | null;
   linkPreview?: boolean | null;
+  quietHours?: QuietHoursSettingDto | false | null;
 }
 
 export interface UpdateSessionProxyDto {

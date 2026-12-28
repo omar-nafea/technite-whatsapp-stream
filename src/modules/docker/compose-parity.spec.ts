@@ -283,12 +283,8 @@ describe('DockerService managed specs ↔ docker-compose.yml parity', () => {
 
   it('postgres: healthcheck resolves to the same pg_isready command as compose', async () => {
     const cfg = await capture('postgres');
-    const composeTest = compose.services.postgres.healthcheck!.test;
-    // Compose interpolates the manual-path user default; the built-in user is always openwa.
-    expect(cfg.Healthcheck!.Test[0]).toBe(composeTest[0]);
-    expect(cfg.Healthcheck!.Test[1]).toBe(
-      composeTest[1].replace('${DATABASE_USERNAME:-${MAIN_DATABASE_USERNAME:-openwa}}', 'openwa'),
-    );
+    const composeTest = compose.services.postgres.healthcheck!.test.map(unescapeComposeDollar);
+    expect(cfg.Healthcheck!.Test).toEqual(composeTest);
   });
 
   it('postgres: publishes no host ports, like compose', async () => {
@@ -396,6 +392,9 @@ describe('DockerService managed specs ↔ docker-compose.yml parity', () => {
       // forwarding them cannot degrade a deployment.
       WEBHOOK_SSRF_PROTECT: 'fails safe (default on)',
       ALLOW_DEV_API_KEY: 'refused outright in production',
+      // Inside a container the gateway has to listen on every interface: on a loopback address the published
+      // port would no longer reach it. Who reaches the container is decided by the port mapping on the host.
+      BIND_HOST: 'host-side setting (the port is published on 127.0.0.1)',
     },
     'docker-compose.dev.yml': {
       POSTGRES_BUILTIN: 'dashboard-managed',
@@ -403,6 +402,7 @@ describe('DockerService managed specs ↔ docker-compose.yml parity', () => {
       MINIO_BUILTIN: 'dashboard-managed',
       QUEUE_ENABLED: 'dashboard-managed (.env.example documents that a host value is not forwarded)',
       WEBHOOK_SSRF_PROTECT: 'fails safe (default on)',
+      BIND_HOST: 'host-side setting (it picks the address the port is published on)',
     },
   };
 

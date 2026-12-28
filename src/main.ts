@@ -24,7 +24,11 @@ import { runBootstrapOrExit } from './config/bootstrap-fatal';
 import { installStopSignalHandlers } from './config/stop-signals';
 import { s3EndpointError, validateEnv } from './config/env.validation';
 import { warnUnusableAllowedHosts } from './common/security/ssrf-guard';
+import { collectPaddedEnvWarnings } from './common/utils/env-path';
+import { resolveMediaRetentionBootWarning } from './config/retention-warning';
+import { isEnvPinned, isOsProvidedEnv } from './config/env-precedence';
 import { resolveStorageRoot } from './config/storage-root';
+import { advertisedBaseUrl } from './config/advertised-base-url';
 import { applyHttpTimeouts, HttpTimeoutConfig, HttpTimeoutSink } from './config/http-timeouts';
 import { applyGlobalValidation } from './config/app-validation';
 import { configureApp } from './configure-app';
@@ -52,7 +56,7 @@ let appInstance: INestApplication | undefined;
 let closeAppHandler: (() => Promise<void>) | undefined;
 
 export interface BootstrapShutdownTarget {
-  listen(port: number | string): Promise<unknown>;
+  listen(port: number | string, host?: string): Promise<unknown>;
   close(): Promise<void>;
 }
 
@@ -66,7 +70,7 @@ export function wireBootstrapShutdown(
   shutdownService: BootstrapShutdownService,
   getApp: () => BootstrapShutdownTarget | undefined,
 ): {
-  listen(port: number | string): Promise<boolean>;
+  listen(port: number | string, host?: string): Promise<boolean>;
   closeAppOnce(): Promise<void>;
 } {
   let initPromise: Promise<unknown> | undefined;
@@ -86,7 +90,7 @@ export function wireBootstrapShutdown(
   });
 
   return {
-    listen: async (port: number | string): Promise<boolean> => {
+    listen: async (port: number | string, host?: string): Promise<boolean> => {
       if (shutdownService.isShuttingDown()) {
         shutdownService.markShuttingDown();
         await closeAppOnce();
@@ -94,7 +98,7 @@ export function wireBootstrapShutdown(
       }
       const activeApp = getApp();
       if (!activeApp) return false;
-      initPromise = activeApp.listen(port).finally(() => {
+      initPromise = (host ? activeApp.listen(port, host) : activeApp.listen(port)).finally(() => {
         initSettled = true;
       });
       await initPromise;
@@ -104,7 +108,7 @@ export function wireBootstrapShutdown(
   };
 }
 
-async function bootstrap() {
+export async function bootstrap() {
   // The env loader already applied LOG_LEVEL to its own lines once the env files were merged; applying
   // it again here is a no-op that keeps the rule visible. Unset means INFO. A misspelling is skipped;
   // validateEnv below rejects it before the boot has any side effect.
@@ -172,6 +176,8 @@ async function bootstrap() {
     allowDevApiKey: process.env.ALLOW_DEV_API_KEY,
     redisPassword: process.env.REDIS_PASSWORD,
     metricsToken: process.env.METRICS_TOKEN,
+    sessionProxySecret: process.env.SESSION_PROXY_SECRET,
+    apiKeyPepper: process.env.API_KEY_PEPPER,
   });
 
   // Advisory (not enforced): without API_KEY_PEPPER, stored API-key hashes use plain SHA-256. Enabling
@@ -210,6 +216,19 @@ async function bootstrap() {
     bootstrapLogger.warn(
       `CORS_ORIGINS entries are used as an origin, without their path or trailing slash: ${rewrittenOrigins.join(', ')}`,
     );
+  }
+
+  // Advisory: report settings with surrounding blanks before resolveStorageRoot normalises STORAGE_LOCAL_PATH.
+  for (const note of collectPaddedEnvWarnings(process.env, key =>
+    isOsProvidedEnv(key) ? 'the environment' : isEnvPinned(key) ? './.env' : 'data/.env.generated',
+  )) {
+    bootstrapLogger.warn(note);
+  }
+
+  // Advisory: warn when inbound media downloads are enabled with unbounded retention.
+  const retentionWarning = resolveMediaRetentionBootWarning(process.env);
+  if (retentionWarning) {
+    bootstrapLogger.warn(retentionWarning);
   }
 
   // Fail fast on a media storage root the app cannot write to, BEFORE Nest builds the module graph:
@@ -323,14 +342,15 @@ async function bootstrap() {
   );
 
   const port = process.env.PORT || 2785;
-  if (!(await shutdownCoordinator.listen(port))) {
+  // Unset or empty keeps the Node default, every interface.
+  if (!(await shutdownCoordinator.listen(port, process.env.BIND_HOST))) {
     return;
   }
 
   // Advertise the configured public URL, matching the AuthService banner (auth.service.ts). A bare
   // `localhost` literal here contradicted that banner and read as "the UI is pinned to localhost",
   // sending #731 chasing BASE_URL/BIND_HOST/API_PORT instead of the real cause.
-  const publicUrl = process.env.BASE_URL?.trim() || `http://localhost:${port}`;
+  const publicUrl = advertisedBaseUrl(port);
 
   bootstrapLogger.log(`OpenWA is running on: ${publicUrl}`);
   if (swaggerEnabled) {

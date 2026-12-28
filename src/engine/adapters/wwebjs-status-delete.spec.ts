@@ -1,4 +1,4 @@
-import type { Client } from 'whatsapp-web.js';
+import { Client } from 'whatsapp-web.js';
 import { WwebjsStatus } from './wwebjs-status';
 import { WwebjsLifecycle } from './wwebjs-lifecycle';
 import { WhatsAppWebJsAdapter } from './whatsapp-web-js.adapter';
@@ -8,6 +8,8 @@ import { type WwebjsEngineHost } from './wwebjs-host';
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
 import { EnginePageReloadingError } from '../../common/errors/engine-page-reloading.error';
+import { EngineNotSupportedError } from '../../common/errors/engine-not-supported.error';
+import { EngineNotSentError } from '../../common/errors/engine-not-sent.error';
 
 /**
  * Client.revokeStatusMessage refuses a status that is not the account's own with a bare page-side
@@ -17,7 +19,13 @@ import { EnginePageReloadingError } from '../../common/errors/engine-page-reload
 const REFUSAL = 'Invalid usage! Can only revoke the message its from own status broadcast';
 
 function makeStatus(outcome: unknown): { status: WwebjsStatus; reportIfPageTransportError: jest.Mock } {
-  const client = { revokeStatusMessage: jest.fn().mockRejectedValue(outcome) };
+  return statusOn({
+    pupPage: { evaluate: jest.fn().mockResolvedValue(true) },
+    revokeStatusMessage: jest.fn().mockRejectedValue(outcome),
+  });
+}
+
+function statusOn(client: object): { status: WwebjsStatus; reportIfPageTransportError: jest.Mock } {
   const reportIfPageTransportError = jest.fn();
   const host = {
     ensureReady: jest.fn(),
@@ -48,6 +56,153 @@ describe('deleteStatus on whatsapp-web.js', () => {
 
     await expect(makeStatus(other).status.deleteStatus('x')).rejects.toBe(other);
     await expect(makeStatus('something else').status.deleteStatus('x')).rejects.toBe('something else');
+  });
+});
+
+// WhatsApp Web sends the revoke of a status to the receivers it has on record for the post, and answers OK whoever they
+// are. It records them for a post it sends or sees sent; of one that came with the history it knows only the readers.
+describe('whom the deletion of a status reaches', () => {
+  const OWN = 'true_status@broadcast_A_1@lid';
+  const THEIRS = 'false_status@broadcast_B_2@lid';
+  const CHAT = 'true_3@c.us_C';
+  const LINKED_AT = 1_800_000_000;
+  const AUDIENCE = ['ann@lid', 'ben@lid', 'cem@lid'];
+  const g = globalThis as unknown as { window?: unknown };
+  const realWindow = g.window;
+
+  afterEach(() => {
+    g.window = realWindow;
+  });
+
+  /** Delete a status on a page that knows `onRecord` as the receivers of the account's own; `reached` got the revoke. */
+  const deletion = async (
+    postedAt: number,
+    onRecord: string[],
+    opts: { id?: string; without?: string[]; inStoreOnly?: boolean; recordFails?: boolean } = {},
+  ) => {
+    const receivers = new Set(onRecord);
+    const held = [OWN, THEIRS, CHAT].map(id => ({
+      id: { fromMe: id !== THEIRS, remote: { isStatus: () => id !== CHAT }, toString: () => id },
+      t: postedAt,
+    }));
+    const find = (id: string) => held.find(status => String(status.id) === id);
+    let reached: string[] | undefined;
+    const modules: Record<string, unknown> = {
+      WAWebCollections: {
+        Status: { getMyStatus: () => ({}) },
+        Msg: {
+          get: (id: string) => (opts.inStoreOnly ? undefined : find(id)),
+          getMessagesById: ([id]: string[]) => Promise.resolve({ messages: [find(id)].filter(Boolean) }),
+        },
+      },
+      WAWebUserPrefsMultiDevice: { getPairingTimestamp: () => LINKED_AT },
+      WAWebStatusDBMessageInfo: {
+        // A post seen while offline waits for a later batch, which this deletion would not see.
+        updatePeerStatusReceiptInfo: async (key: unknown, offline: boolean) => {
+          await new Promise(resolve => setImmediate(resolve));
+          if (opts.recordFails) throw new Error('the store is closed');
+          if (key === held[0].id && offline === false) AUDIENCE.forEach(contact => receivers.add(contact));
+        },
+      },
+      WAWebRevokeStatusAction: {
+        sendStatusRevokeMsgAction: () => {
+          reached = [...receivers].sort();
+          return Promise.resolve('OK');
+        },
+      },
+    };
+    for (const name of opts.without ?? []) delete modules[name];
+    g.window = { require: (name: string) => modules[name] };
+    const client = {
+      pupPage: {
+        evaluate: (fn: (...args: unknown[]) => unknown, ...args: unknown[]) =>
+          Promise.resolve().then(() => fn(...args)),
+      },
+      revokeStatusMessage: (id: string): Promise<unknown> =>
+        Client.prototype.revokeStatusMessage.call(client as unknown as Client, id),
+    };
+    const failure = await statusOn(client)
+      .status.deleteStatus(opts.id ?? OWN)
+      .then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+    return { reached, failure };
+  };
+
+  it.each([
+    ['nobody', []],
+    ['one who read it', ['ann@lid']],
+    ['one who left the audience since', ['old@lid']],
+  ])('is everyone when it was posted before the session was linked, with %s on record', async (_who, onRecord) => {
+    await expect(deletion(LINKED_AT - 60, onRecord)).resolves.toEqual({
+      reached: [...new Set([...AUDIENCE, ...onRecord])].sort(),
+      failure: undefined,
+    });
+  });
+
+  it('is the receivers on record, and nobody else, when the session saw it posted', async () => {
+    await expect(deletion(LINKED_AT + 61, ['ben@lid'])).resolves.toEqual({ reached: ['ben@lid'], failure: undefined });
+  });
+
+  it('is everyone for a status of the first minute after the link', async () => {
+    await expect(deletion(LINKED_AT + 60, [])).resolves.toEqual({ reached: AUDIENCE, failure: undefined });
+  });
+
+  it('is everyone for a status the page holds in its store only', async () => {
+    await expect(deletion(LINKED_AT - 60, [], { inStoreOnly: true })).resolves.toEqual({
+      reached: AUDIENCE,
+      failure: undefined,
+    });
+  });
+
+  it('is everyone on a build that does not say when it was linked', async () => {
+    await expect(deletion(LINKED_AT + 61, ['ben@lid'], { without: ['WAWebUserPrefsMultiDevice'] })).resolves.toEqual({
+      reached: AUDIENCE,
+      failure: undefined,
+    });
+  });
+
+  it('is nobody, and a 501, on a build that cannot record the others', async () => {
+    const { reached, failure } = await deletion(LINKED_AT - 60, ['ann@lid'], { without: ['WAWebStatusDBMessageInfo'] });
+
+    expect(reached).toBeUndefined();
+    expect(failure).toBeInstanceOf(EngineNotSupportedError);
+  });
+
+  it('stays the receivers on record on a build that tells neither', async () => {
+    await expect(
+      deletion(LINKED_AT - 60, ['ann@lid'], { without: ['WAWebUserPrefsMultiDevice', 'WAWebStatusDBMessageInfo'] }),
+    ).resolves.toEqual({ reached: ['ann@lid'], failure: undefined });
+  });
+
+  it('is nobody when the record fails, and the failure is answered', async () => {
+    const { reached, failure } = await deletion(LINKED_AT - 60, [], { recordFails: true });
+
+    expect(reached).toBeUndefined();
+    expect(String(failure)).toContain('the store is closed');
+  });
+
+  it('is nobody when the page dies over the record, which is a 503 that proves nothing was sent', async () => {
+    const revokeStatusMessage = jest.fn();
+    const evaluate = jest.fn().mockResolvedValueOnce(true).mockRejectedValue('Protocol error: Target closed');
+
+    await expect(
+      statusOn({ pupPage: { evaluate }, revokeStatusMessage }).status.deleteStatus(OWN),
+    ).rejects.toBeInstanceOf(EngineNotSentError);
+    expect(revokeStatusMessage).not.toHaveBeenCalled();
+  });
+
+  // The library answers these itself, whatever the build can record.
+  it.each([
+    ['the 200 of an id the page does not hold', 'gone', undefined],
+    ["the 403 of a contact's status", THEIRS, EngineRefusedError],
+    ["the 403 of the account's own message in a chat", CHAT, EngineRefusedError],
+  ])('keeps %s on a build that cannot record receivers', async (_what, id, refusal) => {
+    const { reached, failure } = await deletion(LINKED_AT - 60, [], { id, without: ['WAWebStatusDBMessageInfo'] });
+
+    expect(reached).toBeUndefined();
+    expect((failure as Error | undefined)?.constructor).toBe(refusal);
   });
 });
 
@@ -182,5 +337,75 @@ describe('getContactStatuses on the adapter when a media download fails', () => 
     ]);
     expect(pupPage.evaluate).toHaveBeenCalledTimes(3);
     expect(adapter.getStatus()).toBe(EngineStatus.READY);
+  });
+});
+
+describe('collectStatuses aggregate media budget cap', () => {
+  const prevBudget = process.env.STATUS_COLLECT_MEDIA_BUDGET_BYTES;
+
+  afterEach(() => {
+    if (prevBudget === undefined) delete process.env.STATUS_COLLECT_MEDIA_BUDGET_BYTES;
+    else process.env.STATUS_COLLECT_MEDIA_BUDGET_BYTES = prevBudget;
+  });
+
+  it('omits media and preserves text metadata once STATUS_COLLECT_MEDIA_BUDGET_BYTES is exhausted', async () => {
+    // 6 bytes decoded per status ('QUJDREVGRw==' is 8 bytes; 'QUJDREVG' is 6 bytes).
+    process.env.STATUS_COLLECT_MEDIA_BUDGET_BYTES = '8';
+    const capInboundMediaFor = jest.fn().mockResolvedValue({
+      mimetype: 'image/jpeg',
+      data: 'QUJDREVG', // 6 decoded bytes
+    });
+    const host = {
+      ensureReady: jest.fn(),
+      getClient: () => ({}) as unknown as Client,
+      isPageTransportError: () => false,
+      reportIfPageTransportError: jest.fn(),
+      capInboundMediaFor,
+      logger: createLogger('wwebjs-status-budget.spec'),
+    } as unknown as WwebjsEngineHost;
+    const status = new WwebjsStatus(host) as unknown as {
+      collectStatuses(
+        broadcasts: unknown[],
+        since: number,
+      ): Promise<
+        Array<{ id: string; caption?: string; media?: { data?: string; omitted?: boolean; sizeBytes?: number } }>
+      >;
+    };
+    const mediaStory = (n: number) => ({
+      id: { _serialized: `false_status@broadcast_${n}` },
+      type: 'image',
+      body: `caption ${n}`,
+      hasMedia: true,
+      timestamp: 1_700_000_000 + n,
+      _data: { size: 6, mimetype: 'image/jpeg' },
+    });
+
+    const collected = await status.collectStatuses(
+      [
+        {
+          msgs: [mediaStory(1), mediaStory(2), mediaStory(3)],
+          getContact: jest.fn().mockResolvedValue({ id: { _serialized: '628111@c.us' } }),
+        },
+      ],
+      0,
+    );
+
+    expect(collected).toHaveLength(3);
+    expect(collected[0]).toMatchObject({
+      id: 'false_status@broadcast_1',
+      caption: 'caption 1',
+      media: { data: 'QUJDREVG' },
+    });
+    // Second status consumes the remaining 2 bytes via capInboundMediaFor -> still 6 > 2? Mock returns data here, leaving 0 budget for the third.
+    expect(collected[1].caption).toBe('caption 2');
+    // Third status sees remainingMediaBudget <= 0 and skips capInboundMediaFor completely with omitted marker.
+    expect(collected[2]).toMatchObject({
+      id: 'false_status@broadcast_3',
+      caption: 'caption 3',
+      media: { mimetype: 'image/jpeg', omitted: true, sizeBytes: 6 },
+    });
+    expect(capInboundMediaFor).toHaveBeenCalledTimes(2);
+    expect(capInboundMediaFor).toHaveBeenNthCalledWith(1, expect.anything(), 8, undefined, expect.any(Function));
+    expect(capInboundMediaFor).toHaveBeenNthCalledWith(2, expect.anything(), 2, undefined, expect.any(Function));
   });
 });

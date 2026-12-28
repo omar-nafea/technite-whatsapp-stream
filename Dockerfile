@@ -15,7 +15,7 @@
 # security-scan.yml fails once the pin differs from what the tag serves and either the tag has
 # served that image for 7 or more days, or for 3 or more days with the pin last changed 28 or more
 # days ago. Update both stages together.
-FROM --platform=$BUILDPLATFORM docker.io/node:22-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS builder
+FROM --platform=$BUILDPLATFORM docker.io/node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS builder
 
 WORKDIR /app
 
@@ -63,7 +63,7 @@ RUN npm run build && npm run dashboard:ci -- --include=dev --fetch-retries=3 --f
 
 # ===== Stage 2: Production =====
 # Same digest-pinned node:22-slim base as the builder stage.
-FROM docker.io/node:22-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS production
+FROM docker.io/node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS production
 
 # Run the app with production defaults from the first boot: an unset NODE_ENV selects the
 # development branch of the CORS/Swagger/DTO-error-detail/default-secret hardening (main.ts
@@ -85,10 +85,10 @@ ENV NODE_ENV=production
 # --no-sandbox would otherwise get a chromium that can't launch. Verified on real arm64 hardware:
 # with --no-install-recommends the package is dropped, and chromium launches fine under --no-sandbox.
 ARG TARGETARCH
-# Expected Debian bookworm-security Chromium major on arm64. Verified below during arm64 builds so
-# an unannounced upstream major bump fails loudly instead of silently migrating IndexedDB profiles
-# past what earlier releases can roll back to. Update alongside a CHANGELOG upgrade note when
-# Debian moves arm64 chromium to a new major; security-scan.yml checks this pin weekly.
+# Expected Debian bookworm-security Chromium major on arm64. A build from source warns on a mismatch
+# and continues; scripts/smoke-test-engine-libs.sh fails project CI and release builds on drift,
+# and security-scan.yml checks this pin weekly. Update alongside a CHANGELOG upgrade note when
+# Debian moves arm64 chromium to a new major.
 ARG EXPECTED_ARM64_CHROMIUM_MAJOR=156
 # sqlite3 ships the CLI so an in-container scripts/backup.sh run takes online-consistent SQLite
 # snapshots (.backup) instead of plain-copying a live database (which can archive a torn file). The
@@ -193,7 +193,7 @@ COPY package*.json ./
 # scripts/postinstall.js rides along so a bare local `npm ci` keeps working, but the
 # --ignore-scripts install below skips the hook here: the explicit fatal run right
 # after is the sole (and stricter) applier for the image.
-COPY scripts/postinstall.js scripts/atomic-write.js scripts/patch-wwebjs-newsletter-preview.js scripts/patch-wwebjs-status.js scripts/patch-wwebjs-ready-sync.js scripts/patch-wwebjs-participant-arity.js scripts/patch-wwebjs-media-id.js scripts/patch-wwebjs-send-error.js scripts/patch-wwebjs-puppeteer.js scripts/patch-wwebjs-login-route.js scripts/patch-wwebjs-chat-removed.js scripts/patch-baileys-newsletter-create.js scripts/patch-baileys-pairing.js scripts/patch-baileys-status-ack.js scripts/patch-baileys-event-buffer.js scripts/patch-baileys-sync-actions.js ./scripts/
+COPY scripts/postinstall.js scripts/atomic-write.js scripts/patch-wwebjs-newsletter-preview.js scripts/patch-wwebjs-status.js scripts/patch-wwebjs-ready-sync.js scripts/patch-wwebjs-media-id.js scripts/patch-wwebjs-send-error.js scripts/patch-wwebjs-puppeteer.js scripts/patch-wwebjs-login-route.js scripts/patch-wwebjs-chat-removed.js scripts/patch-baileys-pairing.js scripts/patch-baileys-status-ack.js scripts/patch-baileys-event-buffer.js scripts/patch-baileys-sync-actions.js scripts/patch-baileys-own-catalog.js ./scripts/
 
 # Install production dependencies only, then apply the backports. Each patcher matches the pristine
 # library on its own and none depends on another's edits, so the order below is not load-bearing:
@@ -225,14 +225,13 @@ RUN npm ci --omit=dev --ignore-scripts --fetch-retries=3 --fetch-retry-mintimeou
     && node scripts/patch-wwebjs-newsletter-preview.js \
     && node scripts/patch-wwebjs-status.js \
     && node scripts/patch-wwebjs-ready-sync.js \
-    && node scripts/patch-wwebjs-participant-arity.js \
     && node scripts/patch-wwebjs-media-id.js \
     && node scripts/patch-wwebjs-send-error.js \
-    && node scripts/patch-baileys-newsletter-create.js \
     && node scripts/patch-baileys-pairing.js \
     && node scripts/patch-baileys-status-ack.js \
     && node scripts/patch-baileys-event-buffer.js \
     && node scripts/patch-baileys-sync-actions.js \
+    && node scripts/patch-baileys-own-catalog.js \
     && node scripts/patch-wwebjs-puppeteer.js \
     && node scripts/patch-wwebjs-login-route.js \
     && node scripts/patch-wwebjs-chat-removed.js \
@@ -269,17 +268,16 @@ RUN npm ci --omit=dev --ignore-scripts --fetch-retries=3 --fetch-retry-mintimeou
 RUN if [ "$TARGETARCH" = arm64 ]; then \
         actual_major=$(dpkg-query -W -f='${Version}\n' chromium | sed -E 's/^[0-9]+://; s/\..*//') && \
         if [ "$actual_major" != "$EXPECTED_ARM64_CHROMIUM_MAJOR" ]; then \
-            echo "FATAL: arm64 chromium major is '${actual_major:-unknown}', expected '$EXPECTED_ARM64_CHROMIUM_MAJOR' (bump EXPECTED_ARM64_CHROMIUM_MAJOR with a CHANGELOG upgrade note)" >&2; \
-            exit 1; \
+            echo "WARNING: arm64 chromium major is '${actual_major:-unknown}', expected '$EXPECTED_ARM64_CHROMIUM_MAJOR' (a session opened under a newer major cannot roll back to an older chromium without restoring sessions/)" >&2; \
         fi && \
         ln -s /usr/bin/chromium /usr/local/bin/puppeteer-chrome; \
     else \
         node -p "require('tls').rootCertificates.join('\n')" > /tmp/node-roots.pem && \
         curl -fsSL --retry 3 --retry-all-errors --cacert /tmp/node-roots.pem -o /tmp/chrome-linux64.zip \
-            https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.59/linux64/chrome-linux64.zip && \
-        echo "90a50ae501264dcba9ebacf3986475a8ca4fc42c455d06e431da85bea4cca423  /tmp/chrome-linux64.zip" | sha256sum --check --strict - && \
-        mkdir -p /opt/puppeteer/chrome/linux-159.0.8154.59 && \
-        unzip -q /tmp/chrome-linux64.zip -d /opt/puppeteer/chrome/linux-159.0.8154.59 && \
+            https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/linux64/chrome-linux64.zip && \
+        echo "6b10f4a9d82f26bff4c2ad4884f3ff955245de7cd8c9ec0745eee485fdd2f4eb  /tmp/chrome-linux64.zip" | sha256sum --check --strict - && \
+        mkdir -p /opt/puppeteer/chrome/linux-159.0.8154.112 && \
+        unzip -q /tmp/chrome-linux64.zip -d /opt/puppeteer/chrome/linux-159.0.8154.112 && \
         rm /tmp/chrome-linux64.zip /tmp/node-roots.pem && \
         chown -R openwa:openwa /opt/puppeteer && \
         chrome_path=$(find /opt/puppeteer/chrome/linux*/chrome-linux64/chrome | head -n 1) && \
